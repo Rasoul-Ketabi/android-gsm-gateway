@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
-HOST=${1:?Usage: create-test-cert.sh PRIVATE_IPV4_OR_HOME_ARPA_NAME NEW_OUTPUT_DIRECTORY}
+HOST=${1:?Usage: create-test-cert.sh PRIVATE_IPV4_OR_LOCAL_NAME NEW_OUTPUT_DIRECTORY}
 OUT=${2:?Specify a new output directory}
 SAN=$(python3 - "$HOST" <<'PY'
 import ipaddress,sys,re
@@ -9,8 +9,8 @@ h=sys.argv[1]
 try:
     ip=ipaddress.IPv4Address(h)
 except ValueError:
-    if not re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.home\.arpa',h) or len(h)>253:
-        raise SystemExit('Use a configured LAN DNS name under home.arpa')
+    if not re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:local|home\.arpa)',h) or len(h)>253:
+        raise SystemExit('Use a stable single-label name under .local or home.arpa')
     print('DNS:'+h)
 else:
     if not(ip.is_loopback or any(ip in ipaddress.IPv4Network(n) for n in ['10.0.0.0/8','172.16.0.0/12','192.168.0.0/16'])):

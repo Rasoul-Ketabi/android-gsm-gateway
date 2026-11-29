@@ -1,242 +1,132 @@
 package org.persisca.gsmgateway;
 
-import android.app.Activity;
-import android.os.Bundle;
-import android.content.Intent;
+import android.app.*;
+import android.content.*;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.os.*;
 import android.text.InputType;
-import android.view.WindowManager;
+import android.view.View;
 import android.widget.*;
-import java.io.InputStream;
-import java.net.*;
 import java.util.*;
+import java.io.*;
+import java.util.concurrent.*;
 import java.security.SecureRandom;
 
 public final class MainActivity extends Activity {
+    private static final int EXPORT_LOG=31,EXPORT_CA=32;
+    private static final int INK=0xff162a30,MUTED=0xff52686d,ACCENT=0xff126653,PAPER=0xfff3f6f5,LINE=0xffcbd9d5;
     private EditText ip,port,user,pass,p12pass,ssid,lpcPort,hostname;
-    private TextView cert,logs;
-    private Button start,stop;
-    private SettingsVault vault; private Spinner audioSource,audioRate; private boolean requestingMic;
-    private Uri p12; private PalProbe probe; private LpcServer lpc; private boolean starting, destroyed;
-    private final java.util.concurrent.ExecutorService io = java.util.concurrent.Executors.newSingleThreadExecutor();
-    private final ArrayDeque<String> lines = new ArrayDeque<>();
-    private DiagnosticJournal journal;
-    private final java.util.concurrent.ExecutorService exportIo=java.util.concurrent.Executors.newSingleThreadExecutor();
-    private static final int EXPORT_LOG=31;
-    private boolean journalWarning;
-    private CheckBox gsmPilot;private Spinner gsmAudio;private CellularController cellular;
-    private final RootProbeRunner rootRunner=new RootProbeRunner();private boolean rootTesting;
-    private final java.util.concurrent.ExecutorService rootIo=java.util.concurrent.Executors.newSingleThreadExecutor();
-    @Override public void onCreate(Bundle b) {
-        super.onCreate(b); journal=new DiagnosticJournal(getFilesDir(),512*1024);vault=new SettingsVault(this); getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        ScrollView scroll = new ScrollView(this); LinearLayout root = new LinearLayout(this); root.setOrientation(1); root.setPadding(24,48,24,32); scroll.addView(root); setContentView(scroll);
-        TextView title=new TextView(this); title.setText("GSM Gateway Lab / 0.5.4\nPAL + LPC + Exynos AP native bridge"); title.setTextSize(22); root.addView(title);
-        ip=field(root,"Private LAN IPv4",vault.prefs.getString("ip",localIp()),InputType.TYPE_CLASS_TEXT); port=field(root,"WSS port",vault.prefs.getString("port","8443"),InputType.TYPE_CLASS_NUMBER);
-        hostname=field(root,"Optional stable LAN DNS hostname (see README)",vault.prefs.getString("hostname",""),InputType.TYPE_CLASS_TEXT);
-        ssid=field(root,"Exact iPhone Wi-Fi SSID (case sensitive)",vault.prefs.getString("ssid",""),InputType.TYPE_CLASS_TEXT);
-        Button detect=new Button(this);detect.setText("Detect connected Wi-Fi name");root.addView(detect);detect.setOnClickListener(v->detectSsid());
-        lpcPort=field(root,"LPC TLS port",vault.prefs.getString("lpcPort","3000"),InputType.TYPE_CLASS_NUMBER);
-        user=field(root,"Test extension",vault.prefs.getString("user","1001"),InputType.TYPE_CLASS_TEXT);
-        byte[] random = new byte[16]; new SecureRandom().nextBytes(random); StringBuilder s=new StringBuilder(); for(byte x:random)s.append(String.format(Locale.ROOT,"%02x",x & 255));
-        pass=field(root,"Test account password",secret("accountPassword",s.toString()),InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        Button pick=new Button(this); pick.setText("Select local TLS PKCS#12 file"); root.addView(pick);
-        cert=new TextView(this); cert.setText("No TLS identity selected"); root.addView(cert);
-        pick.setOnClickListener(v->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,10);});
-        p12pass=field(root,"PKCS#12 password",secret("certificatePassword",""),InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        String savedUri=vault.prefs.getString("certificateUri","");
-        if(!savedUri.isEmpty())try{Uri saved=Uri.parse(savedUri);for(android.content.UriPermission permission:getContentResolver().getPersistedUriPermissions())if(permission.isReadPermission()&&saved.equals(permission.getUri())){p12=saved;cert.setText("Saved TLS identity selected");break;}}catch(Exception ignored){}
-        Button save=new Button(this);save.setText("SAVE SETTINGS");root.addView(save);save.setOnClickListener(v->saveSettings(true));
-        Button refresh=new Button(this);refresh.setText("REFRESH CURRENT LAN IP");root.addView(refresh);refresh.setOnClickListener(v->{String current=localIp();if(!current.isEmpty())ip.setText(current);});
-        TextView audioLabel=new TextView(this);audioLabel.setText("Preferred microphone source (automatic rate and source fallback; restart gateway after change)");root.addView(audioLabel);
-        audioSource=new Spinner(this);audioSource.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"MIC (compatibility)","VOICE_COMMUNICATION","VOICE_RECOGNITION"}));audioSource.setSelection(Math.max(0,Math.min(2,vault.prefs.getInt("audioSource",0))));root.addView(audioSource);
-        TextView rateLabel=new TextView(this);rateLabel.setText("Capture sample rate (restart gateway after change)");root.addView(rateLabel);
-        audioRate=new Spinner(this);audioRate.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"Auto: highest compatible quality","48000 Hz","44100 Hz","32000 Hz","16000 Hz","8000 Hz"}));audioRate.setSelection(Math.max(0,Math.min(5,vault.prefs.getInt("audioRate",0))));root.addView(audioRate);
-        Button mic=new Button(this);mic.setText("GRANT MICROPHONE PERMISSION");root.addView(mic);mic.setOnClickListener(v->{if(checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)==android.content.pm.PackageManager.PERMISSION_GRANTED)addLog("Microphone permission already granted");else requestMic();});
-        TextView backend=new TextView(this);backend.setText("Standard Android audio (default). Optional Magisk diagnostics below; Root call bridge not yet connected.");root.addView(backend);
-        Button rootMic=new Button(this);rootMic.setText("TEST MAGISK ROOT MICROPHONE");root.addView(rootMic);rootMic.setOnClickListener(v->confirmRootTest(false));
-        Button rootGsm=new Button(this);rootGsm.setText("TEST MAGISK ROOT CELLULAR CAPTURE");root.addView(rootGsm);rootGsm.setOnClickListener(v->confirmRootTest(true));
-        cellular=new CellularController(this,this::addLog);
-        Button role=new Button(this);role.setText("REQUEST DEFAULT PHONE APP ROLE (optional)");root.addView(role);role.setOnClickListener(v->{
-            if(probe!=null||starting){addLog("Stop gateway first");return;}
-            android.app.role.RoleManager rm=getSystemService(android.app.role.RoleManager.class);
-            if(rm==null||!rm.isRoleAvailable(android.app.role.RoleManager.ROLE_DIALER)){addLog("Default dialer role unavailable");return;}
-            if(!rm.isRoleHeld(android.app.role.RoleManager.ROLE_DIALER))startActivityForResult(rm.createRequestRoleIntent(android.app.role.RoleManager.ROLE_DIALER),41);
-            else addLog("Default dialer role already granted");
-        });
-        Button phonePerm=new Button(this);phonePerm.setText("GRANT CELLULAR CONTROL PERMISSIONS");root.addView(phonePerm);phonePerm.setOnClickListener(v->{
-            if(probe!=null||starting){addLog("Stop gateway first");return;}
-            java.util.ArrayList<String> permissions=new java.util.ArrayList<>();permissions.add(android.Manifest.permission.CALL_PHONE);permissions.add(android.Manifest.permission.READ_PHONE_STATE);if(android.os.Build.VERSION.SDK_INT>=33)permissions.add(android.Manifest.permission.POST_NOTIFICATIONS);
-            requestPermissions(permissions.toArray(new String[0]),42);
-        });
-        gsmPilot=new CheckBox(this);gsmPilot.setText("Enable cellular pilot (paired iPhone may place chargeable ordinary calls)");root.addView(gsmPilot);
-        TextView gsmAudioLabel=new TextView(this);gsmAudioLabel.setText("Cellular audio backend (select before Start)");root.addView(gsmAudioLabel);
-        gsmAudio=new Spinner(this);gsmAudio.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"Control only — handset audio","Magisk Root — experimental digital PCM","Magisk Root — Exynos AP (J7 Core)"}));root.addView(gsmAudio);
-        Button localDialer=new Button(this);localDialer.setText("OPEN LOCAL CELLULAR DIALER");root.addView(localDialer);localDialer.setOnClickListener(v->startActivity(new Intent(this,GatewayDialerActivity.class)));
-        start=new Button(this);start.setText("Start PAL + LPC");root.addView(start);start.setOnClickListener(v->startProbe());
-        stop=new Button(this);stop.setText("Stop");stop.setEnabled(false);root.addView(stop);stop.setOnClickListener(v->stopProbe());
-        Button msg=new Button(this);msg.setText("Send TEST message notification");root.addView(msg);msg.setOnClickListener(v->testPush(false));
-        Button call=new Button(this);call.setText("Send TEST call ring (no audio)");root.addView(call);call.setOnClickListener(v->new android.app.AlertDialog.Builder(this).setMessage("This sends a lab call notification to your paired iPhone. No real call or audio.").setNegativeButton("Cancel",null).setPositiveButton("Send",(d,w)->testPush(true)).show());
-        Button answer=new Button(this);answer.setText("ANSWER AUDIO CALL");root.addView(answer);answer.setOnClickListener(v->audioAction(true));
-        Button dial=new Button(this);dial.setText("CALL REGISTERED IPHONE (audio)");root.addView(dial);dial.setOnClickListener(v->audioAction(false));
-        Button end=new Button(this);end.setText("END / REJECT AUDIO CALL");root.addView(end);end.setOnClickListener(v->{PalProbe p=probe;if(p!=null)io.execute(()->{try{if(!p.hangupAudio())addLog("No active audio call");}catch(Exception e){addLog("Hangup failed");}});});
-        Button copy=new Button(this);copy.setText("COPY DIAGNOSTIC LOG");root.addView(copy);copy.setOnClickListener(v->{android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);cm.setPrimaryClip(android.content.ClipData.newPlainText("Gateway diagnostics",logs.getText()));});
-        Button export=new Button(this);export.setText("EXPORT DIAGNOSTIC LOG (.TXT)");root.addView(export);export.setOnClickListener(v->chooseLogDestination());
-        Button clear=new Button(this);clear.setText("CLEAR DIAGNOSTIC HISTORY");root.addView(clear);clear.setOnClickListener(v->new android.app.AlertDialog.Builder(this).setMessage("Delete private diagnostic history? Previously exported files are not deleted.").setNegativeButton("Cancel",null).setPositiveButton("Clear",(d,w)->{try{journal.clear();lines.clear();logs.setText("");addLog("Diagnostic history cleared");}catch(java.io.IOException e){addLog("Could not clear diagnostic history");}}).show());
-        logs=new TextView(this);logs.setTextIsSelectable(true);root.addView(logs);
-        addLog("App session started: version 0.5.4; Android SDK "+android.os.Build.VERSION.SDK_INT+"; ABI "+android.os.Build.SUPPORTED_ABIS[0]);
-        reportPreviousExit();
-        if(p12==null&&!savedUri.isEmpty())addLog("Saved certificate access unavailable: select the file again");
-        if(!vault.prefs.contains("accountPassword"))saveSettings(false);
-        addLog("Keep gateway running. Extension 1000 = audio lab. Optional cellular pilot: control-only, standard Root PCM or J7 Core Exynos AP. No SMS.");
+    private TextView status,address,connection,cert,logs,audioSummary;
+    private Button toggle,generate,exportCa;
+    private CheckBox autoLan,gsmPilot;
+    private Spinner audioSource,audioRate,gsmAudio;
+    private LinearLayout settings,advanced,diagnostics;
+    private Uri p12;private SettingsVault vault;
+    private boolean generated,destroyed,working,rootTesting,hydrating;
+    private final ExecutorService io=Executors.newSingleThreadExecutor();
+    private final RootProbeRunner rootRunner=new RootProbeRunner();
+    private final Handler main=new Handler(Looper.getMainLooper());
+    private final Runnable refresh=new Runnable(){public void run(){if(destroyed)return;updateStatus();main.postDelayed(this,1000);}};
+    @Override public void onCreate(Bundle b){
+        super.onCreate(b);vault=new SettingsVault(this);hydrating=true;
+        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setBackgroundColor(PAPER);
+        LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(dp(20),dp(26),dp(20),dp(24));scroll.addView(root);setContentView(scroll);
+        TextView title=label(root,"GSM Gateway",30,INK,true);title.setLetterSpacing(-0.02f);
+        label(root,"LOCAL CELLULAR BRIDGE  /  0.6.0",11,MUTED,true);
+        LinearLayout dashboard=panel(root);
+        label(dashboard,"Gateway status",13,MUTED,true);
+        status=label(dashboard,"Stopped",29,INK,true);
+        address=label(dashboard,"LAN address —",15,INK,false);address.setTextIsSelectable(true);
+        connection=label(dashboard,"iPhone not registered",14,MUTED,false);
+        audioSummary=label(dashboard,"",13,MUTED,false);
+        toggle=button(dashboard,"Start gateway",()->{if(GatewayService.running)stopGateway();else startGateway();},true);
+        label(dashboard,"Runs in background until you stop it.",12,MUTED,false);
+        settings=section(root,"Connection & setup");
+        autoLan=new CheckBox(this);autoLan.setText("Automatic LAN address (Wi-Fi / hotspot)");autoLan.setTextColor(INK);autoLan.setChecked(vault.prefs.getBoolean("autoLan",false));settings.addView(autoLan);
+        ip=field(settings,"Manual private LAN IPv4",vault.prefs.getString("ip",localIp()),InputType.TYPE_CLASS_TEXT);
+        hostname=field(settings,"Stable server hostname",vault.prefs.getString("hostname",""),InputType.TYPE_CLASS_TEXT);
+        label(settings,"Create the local identity once and trust its CA on iPhone. Use the same hostname in Brekeke.",13,MUTED,false);
+        ssid=field(settings,"Known iPhone Wi-Fi names (comma or newline separated)",vault.prefs.getString("ssid",""),InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE);ssid.setSingleLine(false);ssid.setMinLines(2);
+        button(settings,"Add current Wi-Fi to known networks",this::detectSsid,false);
+        generated=vault.prefs.getBoolean("generatedIdentity",false);
+        String saved=vault.prefs.getString("certificateUri","");
+        if(!saved.isEmpty())try{Uri u=Uri.parse(saved);for(android.content.UriPermission permission:getContentResolver().getPersistedUriPermissions())if(permission.isReadPermission()&&u.equals(permission.getUri())){p12=u;break;}}catch(Exception ignored){}
+        cert=label(settings,generated?"Local hostname identity saved":p12!=null?"Imported TLS identity saved":"No TLS identity selected",13,MUTED,false);
+        generate=button(settings,"Create stable local identity",()->new AlertDialog.Builder(this).setTitle("One-time iPhone setup").setMessage("Generate a local server certificate and public CA certificate. The private key remains on Android. Install and trust the CA on your iPhone and enter the new hostname in Brekeke once. Existing imported certificates remain unchanged.").setNegativeButton("Cancel",null).setPositiveButton("Create",(d,w)->generateIdentity()).show(),false);
+        exportCa=button(settings,"Export iPhone CA certificate (.cer)",()->chooseExport(EXPORT_CA),false);
+        button(settings,"Import existing TLS identity (.p12)",()->{if(isActive())return;startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE),10);},false);
+        p12pass=field(settings,"Imported certificate password",generated?"":secret("certificatePassword",""),InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        port=field(settings,"WSS port",vault.prefs.getString("port","8443"),InputType.TYPE_CLASS_NUMBER);
+        lpcPort=field(settings,"LPC port",vault.prefs.getString("lpcPort","3000"),InputType.TYPE_CLASS_NUMBER);
+        user=field(settings,"Extension",vault.prefs.getString("user","1001"),InputType.TYPE_CLASS_TEXT);
+        byte[] rnd=new byte[16];new SecureRandom().nextBytes(rnd);StringBuilder random=new StringBuilder();for(byte x:rnd)random.append(String.format(Locale.ROOT,"%02x",x&255));
+        pass=field(settings,"Account password",secret("accountPassword",random.toString()),InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        button(settings,"Save connection settings",()->{if(saveSettings())toast("Settings saved");},false);
+        advanced=section(root,"Cellular & audio");
+        gsmPilot=new CheckBox(this);gsmPilot.setText("Enable SIM calls from paired iPhone");gsmPilot.setTextColor(INK);gsmPilot.setChecked(vault.prefs.getBoolean("gsmPilot",false));advanced.addView(gsmPilot);
+        label(advanced,"Cellular audio backend",13,MUTED,true);
+        gsmAudio=spinner(advanced,new String[]{"Control only — handset audio","Magisk Root — framework PCM","Magisk Root — Exynos AP (J7 Core)"},vault.prefs.getInt("gsmAudio",0));
+        label(advanced,"Microphone source (extension 1000)",13,MUTED,true);
+        audioSource=spinner(advanced,new String[]{"MIC (compatibility)","VOICE_COMMUNICATION","VOICE_RECOGNITION"},vault.prefs.getInt("audioSource",0));
+        label(advanced,"Capture sample rate (extension 1000)",13,MUTED,true);
+        audioRate=spinner(advanced,new String[]{"Auto: highest compatible quality","48000 Hz","44100 Hz","32000 Hz","16000 Hz","8000 Hz"},vault.prefs.getInt("audioRate",0));
+        button(advanced,"Set default phone app",this::requestDialer,false);
+        button(advanced,"Grant required permissions",this::requestRequired,false);
+        button(advanced,"Open Android dialer",()->startActivity(new Intent(this,GatewayDialerActivity.class)),false);
+        diagnostics=section(root,"Diagnostics & lab tools");
+        button(diagnostics,"Export diagnostic log (.txt)",()->chooseExport(EXPORT_LOG),false);
+        button(diagnostics,"Copy recent diagnostics",()->{android.content.ClipboardManager cm=getSystemService(android.content.ClipboardManager.class);cm.setPrimaryClip(ClipData.newPlainText("Gateway diagnostics",GatewayLog.recent()));toast("Copied recent diagnostics");},false);
+        button(diagnostics,"Clear diagnostic history",()->new AlertDialog.Builder(this).setMessage("Clear private diagnostic history?").setNegativeButton("Cancel",null).setPositiveButton("Clear",(d,w)->{try{GatewayLog.clear(this);updateStatus();}catch(IOException e){toast("Could not clear log");}}).show(),false);
+        button(diagnostics,"Test root microphone",()->confirmRootTest(false),false);
+        button(diagnostics,"Test root cellular routes",()->confirmRootTest(true),false);
+        button(diagnostics,"Send test message notification",()->GatewayService.testPush(false),false);
+        button(diagnostics,"Send test call notification",()->GatewayService.testPush(true),false);
+        button(diagnostics,"Answer lab call",()->audioAction(0),false);
+        button(diagnostics,"Call registered iPhone (1000)",()->audioAction(1),false);
+        button(diagnostics,"End lab / gateway call",()->GatewayService.audioAction(2),false);
+        logs=label(diagnostics,"",12,INK,false);logs.setTypeface(Typeface.MONOSPACE);logs.setTextIsSelectable(true);
+        autoLan.setOnCheckedChangeListener((v,checked)->{if(!hydrating&&!isActive()){saveSettings();updateStatus();}});
+        gsmPilot.setOnCheckedChangeListener((v,checked)->{if(!hydrating&&!isActive()){saveSettings();updateStatus();}});
+        AdapterView.OnItemSelectedListener persist=new AdapterView.OnItemSelectedListener(){public void onItemSelected(AdapterView<?> p,View v,int pos,long id){if(!hydrating&&!isActive()){saveSettings();updateStatus();}}public void onNothingSelected(AdapterView<?> p){}};
+        gsmAudio.setOnItemSelectedListener(persist);audioSource.setOnItemSelectedListener(persist);audioRate.setOnItemSelectedListener(persist);
+        hydrating=false;
+        if(!vault.prefs.contains("accountPassword"))saveSettings();
+        if(!GatewayService.running)GatewayLog.add(this,"UI opened: version 0.6.0; SDK "+Build.VERSION.SDK_INT+" ABI "+Build.SUPPORTED_ABIS[0]);
+        updateStatus();
     }
-    private String secret(String name,String fallback){try{return vault.get(name,fallback);}catch(Exception e){android.util.Log.w("GsmGateway","Settings vault unavailable: "+e.getClass().getSimpleName());return "";}}
-    private void saveSettings(boolean announce){
-        try{
-            android.content.SharedPreferences.Editor e=vault.prefs.edit();
-            e.putInt("audioSource",audioSource.getSelectedItemPosition());e.putInt("audioRate",audioRate.getSelectedItemPosition());
-            e.putString("ip",ip.getText().toString()).putString("port",port.getText().toString()).putString("hostname",hostname.getText().toString()).putString("ssid",ssid.getText().toString()).putString("lpcPort",lpcPort.getText().toString()).putString("user",user.getText().toString());
-            vault.put(e,"accountPassword",pass.getText().toString());vault.put(e,"certificatePassword",p12pass.getText().toString());
-            if(p12!=null){boolean persistent=false;for(android.content.UriPermission permission:getContentResolver().getPersistedUriPermissions())if(permission.isReadPermission()&&p12.equals(permission.getUri()))persistent=true;
-                if(persistent)e.putString("certificateUri",p12.toString());else e.remove("certificateUri");}
-            if(!e.commit())throw new java.io.IOException("Settings write failed");
-            if(announce)addLog("Settings saved locally (passwords encrypted)");
-        }catch(Exception e){addLog("Settings could not be saved securely: "+e.getClass().getSimpleName());}
-    }
-    private void reportPreviousExit(){
-        CrashTrace t=new CrashTrace(this);String stage=t.previous();
-        if(!stage.isEmpty())addLog("Previous unfinished WebRTC stage: "+stage);
-        try{
-            android.app.ActivityManager am=(android.app.ActivityManager)getSystemService(ACTIVITY_SERVICE);
-            java.util.List<android.app.ApplicationExitInfo> exits=am.getHistoricalProcessExitReasons(getPackageName(),0,1);
-            if(!exits.isEmpty()){
-                android.app.ApplicationExitInfo x=exits.get(0);
-                if(x.getTimestamp()>vault.prefs.getLong("reportedExit",0)){
-                    addLog("Previous process exit: reason="+x.getReason()+" status="+x.getStatus());
-                    vault.prefs.edit().putLong("reportedExit",x.getTimestamp()).apply();
-                }
-            }
-        }catch(Exception ignored){}
-    }
-    private void requestMic(){requestingMic=true;requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO},25);}
-    private EditText field(LinearLayout r,String name,String value,int type){ TextView l=new TextView(this);l.setText(name);r.addView(l);EditText e=new EditText(this);e.setSingleLine(true);e.setInputType(type);e.setText(value);r.addView(e);return e; }
-    private void detectSsid(){
-        if(checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)!=android.content.pm.PackageManager.PERMISSION_GRANTED){
-            requestPermissions(new String[]{android.Manifest.permission.ACCESS_FINE_LOCATION,android.Manifest.permission.ACCESS_COARSE_LOCATION},24);return;
-        }
-        try{android.net.wifi.WifiManager wm=(android.net.wifi.WifiManager)getApplicationContext().getSystemService(WIFI_SERVICE);
-            String s=wm.getConnectionInfo().getSSID();
-            if(s==null||s.equals("<unknown ssid>")||s.isEmpty()){addLog("SSID unavailable: enable location or enter Wi-Fi name manually");return;}
-            if(s.length()>=2&&s.startsWith("\"")&&s.endsWith("\""))s=s.substring(1,s.length()-1);
-            ssid.setText(s);addLog("Connected Wi-Fi name detected; verify iPhone uses the same network");
-        }catch(Exception e){addLog("SSID detection unavailable; enter manually");}
-    }
-    @Override public void onRequestPermissionsResult(int r,String[] p,int[] g){super.onRequestPermissionsResult(r,p,g);if(r==24&&checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)==android.content.pm.PackageManager.PERMISSION_GRANTED)detectSsid();if(r==25){requestingMic=false;addLog(checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)==android.content.pm.PackageManager.PERMISSION_GRANTED?"Microphone granted; tap audio action again":"Microphone permission denied");}}
-    private String localIp(){try{for(NetworkInterface n:Collections.list(NetworkInterface.getNetworkInterfaces()))for(InetAddress a:Collections.list(n.getInetAddresses()))if(a instanceof Inet4Address && a.isSiteLocalAddress() && !a.isLoopbackAddress())return a.getHostAddress();}catch(Exception ignored){}return "";}
-    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==EXPORT_LOG){if(result==RESULT_OK&&data!=null&&data.getData()!=null)writeDiagnosticLog(data.getData());return;}if(request==10 && result==RESULT_OK && data!=null){p12=data.getData();if(p12==null)return;try{getContentResolver().takePersistableUriPermission(p12,Intent.FLAG_GRANT_READ_URI_PERMISSION);}catch(SecurityException e){addLog("File provider does not allow persistent access; reselect after restart");}cert.setText("TLS identity selected");saveSettings(false);}}
-    private void chooseLogDestination(){
-        Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("text/plain");
-        i.putExtra(Intent.EXTRA_TITLE,"GSM-Gateway-0.5.4-"+new java.text.SimpleDateFormat("yyyyMMdd-HHmmss",Locale.ROOT).format(new Date())+".txt");
-        try{startActivityForResult(i,EXPORT_LOG);}catch(android.content.ActivityNotFoundException e){addLog("No document picker installed; use Copy Diagnostic Log");}
-    }
-    private void writeDiagnosticLog(Uri uri){
-        exportIo.execute(()->{
-            try(java.io.OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
-                if(out==null)throw new java.io.IOException("No output stream");
-                journal.exportTo(out);
-                runOnUiThread(()->{if(!destroyed)Toast.makeText(this,"Diagnostic log saved",Toast.LENGTH_LONG).show();});
-            }catch(Exception e){addLog("Diagnostic export failed: "+e.getClass().getSimpleName());}
-        });
-    }
-    private void addLog(String text){
-        String entry;
-        try{entry=journal.append(text);}catch(Exception e){entry=DiagnosticJournal.safeLine(text);if(!journalWarning){journalWarning=true;android.util.Log.w("GsmGateway","Private diagnostic write failed");}}
-        final String display=entry;
-        runOnUiThread(()->{if(destroyed)return;lines.addLast(display);while(lines.size()>240)lines.removeFirst();logs.setText(String.join("\n",lines));});
-    }
-    private void confirmRootTest(boolean gsm){
-        if(rootTesting||starting||probe!=null||!start.isEnabled()){addLog("Stop gateway and wait for shutdown before root diagnostics");return;}
-        new android.app.AlertDialog.Builder(this).setTitle("Optional Magisk diagnostic")
-          .setMessage(gsm?"Start an ordinary SIM call with a consenting participant first. Ask the other participant to speak. This tests capture and, only if a telephony output is declared, a brief silent output route. It stores only counts and peak levels, not audio; no voice injection or system settings changes.":"Speak briefly near the phone after granting Magisk permission. This local test measures input only; no audio file, system modification or network transmission.")
-          .setNegativeButton("Cancel",null).setPositiveButton("Run test",(d,w)->{
-              if(rootTesting||starting||probe!=null||!start.isEnabled())return;
-              rootTesting=true;start.setEnabled(false);addLog("Starting explicit Magisk diagnostic; approve Superuser if prompted");
-              final String apk=getApplicationInfo().sourceDir;
-              rootIo.execute(()->{try{rootRunner.run(apk,gsm,this::addLog);}finally{runOnUiThread(()->{rootTesting=false;if(!destroyed)start.setEnabled(true);});}});
-          }).show();
-    }
-    private void startProbe(){
-        if(rootTesting||starting||probe!=null)return;if(p12==null){addLog("Select a TLS identity first");return;}
-        String host=ip.getText().toString().trim(), ps=port.getText().toString(), u=user.getText().toString(),pw=pass.getText().toString();char[] key=p12pass.getText().toString().toCharArray(); Uri uri=p12; String wifi=ssid.getText().toString().trim(); String lp=lpcPort.getText().toString(); String dns=hostname.getText().toString().trim().toLowerCase(Locale.ROOT);
-        final boolean gsmEnabled=gsmPilot.isChecked();final boolean exynosAudio=gsmEnabled&&gsmAudio.getSelectedItemPosition()==2;final boolean rootAudio=gsmEnabled&&gsmAudio.getSelectedItemPosition()!=0;
-        if(exynosAudio&&(!android.os.Build.DEVICE.equalsIgnoreCase("j7velte")||android.os.Build.VERSION.SDK_INT>32)){addLog("Exynos AP requires j7velte on Android 11–12");return;}
-        if(gsmEnabled&&(!CellularController.roleHeld(this)||checkSelfPermission(android.Manifest.permission.CALL_PHONE)!=android.content.pm.PackageManager.PERMISSION_GRANTED||checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE)!=android.content.pm.PackageManager.PERMISSION_GRANTED)){addLog("Cellular pilot requires default phone role and cellular permissions");return;}
-        final int inputSource=new int[]{android.media.MediaRecorder.AudioSource.MIC,android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION,android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION}[audioSource.getSelectedItemPosition()];
-        final int inputRate=new int[]{0,48000,44100,32000,16000,8000}[audioRate.getSelectedItemPosition()];
-        saveSettings(false);starting=true;start.setEnabled(false);
-        io.execute(()->{
-            String stage="LAN IPv4 validation"; LpcServer local=null;
-            try {
-                if(!host.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}"))throw new IllegalArgumentException("Enter a numeric IPv4 address");
-                InetAddress a=InetAddress.getByName(host);
-                if(!(a instanceof Inet4Address)||!a.isSiteLocalAddress())throw new IllegalArgumentException("Private LAN IPv4 required");
-                // Do not rely on Android's potentially filtered NetworkInterface enumeration.
-                // The OS still requires this exact private address to be assigned for bind.
-                stage="Port validation";
-                int p=Integer.parseInt(ps.trim());
-                if(p<1024||p>65535)throw new IllegalArgumentException("Port must be 1024-65535");
-                stage="Account validation";
-                if(!u.matches("[A-Za-z0-9._-]{1,64}")||pw.length()<12)throw new IllegalArgumentException("Nonempty user and 12+ character account password required");
-                stage="Opening PKCS#12";
-                PalProbe.Identity identity;
-                try(InputStream in=getContentResolver().openInputStream(uri)){
-                    if(in==null)throw new java.io.IOException("No certificate stream");
-                    stage="Loading PKCS#12 / TLS";
-                    identity=PalProbe.identity(in,key);
-                }
-                addLog("TLS identity loaded successfully");
-                stage="LPC port validation";
-                int lport=Integer.parseInt(lp.trim()); if(lport<1024||lport>65535||lport==p)throw new IllegalArgumentException("Invalid LPC port");
-                stage="Wi-Fi SSID validation";if(wifi.isEmpty()||wifi.contains(","))throw new IllegalArgumentException("Invalid SSID");
-                stage="LAN hostname validation";if(!dns.isEmpty()&&!dns.matches("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\\.home\\.arpa"))throw new IllegalArgumentException("Use a local DNS name under home.arpa");
-                stage="Creating LPC listener";
-                local=new LpcServer(a,lport,identity.tls,this::addLog); LpcServer readyLpc=local;
-                stage="Creating WSS listener";
-                PalProbe ready=new PalProbe(new InetSocketAddress(a,p),identity.tls,u,pw,wifi,identity.spki,readyLpc,this::addLog);
-                ready.setAdvertisedHost(dns);
-                stage="SIP grant identity";byte[] grantKey=vault.sipSecret();try{ready.configureGrantKey(grantKey);}finally{Arrays.fill(grantKey,(byte)0);}
-                ready.configureMedia(()->new RtcLab(getApplicationContext(),this::addLog,inputSource,inputRate));
-                if(gsmEnabled)ready.configureGsm(cellular,()->new RtcLab(getApplicationContext(),this::addLog,inputSource,inputRate,true,rootAudio,exynosAudio));
-                addLog("Binding private IPv4 "+a.getHostAddress()+":"+p);
-                runOnUiThread(()->{
-                    starting=false;if(destroyed){readyLpc.close();ready.shutdownMedia();return;}
-                    try{lpc=readyLpc;probe=ready;readyLpc.start();ready.start();if(gsmEnabled){cellular.enable(ready);addLog(exynosAudio?"Exynos AP selected: temporary mixer transaction; stop call if feedback/distortion":rootAudio?"Magisk digital PCM selected; no acoustic fallback":"Control only selected; no digital PCM");}stop.setEnabled(true);gsmPilot.setEnabled(false);gsmAudio.setEnabled(false);}
-                    catch(RuntimeException e){probe=null;lpc=null;readyLpc.close();ready.shutdownMedia();addLog("WSS thread start failed: "+e.getClass().getSimpleName());start.setEnabled(true);}
-                });
-            }catch(Exception e){
-                if(local!=null)local.close();
-                addLog("Start failed at "+stage+": "+e.getClass().getSimpleName());
-                if(stage.equals("LAN IPv4 validation"))addLog("Check current Wi-Fi IPv4 (192.168.x.x, 10.x.x.x or 172.16-31.x.x).");
-                if(stage.equals("Port validation"))addLog("Use port 1024-65535, e.g. 8443.");
-                if(stage.equals("Account validation"))addLog("Use a nonempty extension and account password of at least 12 characters.");
-                if(stage.contains("PKCS#12"))addLog("Select the .p12 file (not .cer) and enter its own password.");
-                if(stage.equals("Wi-Fi SSID validation"))addLog("Enter the exact nonempty iPhone Wi-Fi SSID (no comma).");
-                if(stage.equals("LPC port validation"))addLog("Use a port 1024-65535 different from WSS, e.g. 3000.");
-                if(stage.equals("LAN hostname validation"))addLog("Leave hostname empty or configure local DNS, e.g. gsm-gateway.home.arpa.");
-                if(stage.equals("Creating WSS listener"))addLog("WSS initialization rejected; report this stage.");
-                runOnUiThread(()->{starting=false;if(!destroyed)start.setEnabled(true);});
-            }finally{Arrays.fill(key,'\0');}
-        });
-    }
-    private void audioAction(boolean answer){
-        PalProbe p=probe;if(p==null){addLog("Start server first");return;}
-        if(checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)!=android.content.pm.PackageManager.PERMISSION_GRANTED){
-            requestMic();addLog("Grant microphone permission, then tap audio button again");return;
-        }
-        io.execute(()->{try{boolean ok=answer?p.answerAudio():p.dialAudio();if(!ok)addLog(answer?"No incoming audio call to answer":"No registered iPhone or call already active");}catch(Exception e){addLog("Audio action failed: "+e.getClass().getSimpleName());}});
-    }
-    private void testPush(boolean call){PalProbe p=probe;if(p==null){addLog("Start PAL + LPC first");return;}io.execute(()->{try{if(!p.sendTest(call))addLog("No authorized LPC device or pending test");}catch(Exception e){addLog("Test send failed: "+e.getClass().getSimpleName());}});}
-    private void stopProbe(){if(cellular!=null)cellular.disable();if(gsmPilot!=null)gsmPilot.setEnabled(true);if(gsmAudio!=null)gsmAudio.setEnabled(true);PalProbe old=probe;LpcServer oldLpc=lpc;probe=null;lpc=null;stop.setEnabled(false);if(old!=null)io.execute(()->{try{old.shutdownMedia();if(oldLpc!=null)oldLpc.close();old.stop(1000);}catch(Exception ignored){}runOnUiThread(()->{if(!destroyed)start.setEnabled(true);});});}
-    @Override protected void onStop(){super.onStop();saveSettings(false);PalProbe p=probe;if(p!=null&&!isChangingConfigurations()&&!requestingMic&&!io.isShutdown())io.execute(()->{try{p.hangupLabOnly();}catch(Exception ignored){}});}
-    @Override public void onConfigurationChanged(android.content.res.Configuration config){super.onConfigurationChanged(config);addLog("Screen configuration changed; gateway retained");}
-    @Override protected void onDestroy(){destroyed=true;rootRunner.close();rootIo.shutdownNow();stopProbe();io.shutdown();exportIo.shutdown();super.onDestroy();}
+    private int dp(float n){return Math.round(getResources().getDisplayMetrics().density*n);}
+    private GradientDrawable shape(int color,int stroke,int radius){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));if(stroke!=0)d.setStroke(dp(1),stroke);return d;}
+    private TextView label(LinearLayout parent,String text,int size,int color,boolean bold){TextView t=new TextView(this);t.setText(text);t.setTextSize(size);t.setTextColor(color);if(bold)t.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));t.setPadding(0,dp(5),0,dp(5));parent.addView(t);return t;}
+    private LinearLayout panel(LinearLayout parent){LinearLayout p=new LinearLayout(this);p.setOrientation(1);p.setPadding(dp(16),dp(12),dp(16),dp(12));p.setBackground(shape(Color.WHITE,LINE,14));LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.setMargins(0,dp(14),0,dp(4));parent.addView(p,lp);return p;}
+    private LinearLayout section(LinearLayout root,String title){LinearLayout shell=panel(root);Button b=new Button(this);b.setAllCaps(false);b.setGravity(android.view.Gravity.CENTER_VERTICAL|android.view.Gravity.START);b.setTextSize(17);b.setTypeface(Typeface.DEFAULT,Typeface.BOLD);b.setTextColor(INK);b.setBackgroundColor(Color.TRANSPARENT);b.setMinHeight(dp(48));b.setText(title+"  +");shell.addView(b);LinearLayout inner=new LinearLayout(this);inner.setOrientation(1);shell.addView(inner);inner.setVisibility(View.GONE);b.setOnClickListener(v->{boolean show=inner.getVisibility()!=View.VISIBLE;inner.setVisibility(show?View.VISIBLE:View.GONE);b.setText(title+(show?"  −":"  +"));});return inner;}
+    private Button button(LinearLayout parent,String text,Runnable action,boolean primary){Button b=new Button(this);b.setAllCaps(false);b.setText(text);b.setTextSize(primary?17:14);b.setMinHeight(dp(48));b.setTextColor(primary?Color.WHITE:ACCENT);b.setBackground(shape(primary?ACCENT:Color.WHITE,primary?0:LINE,9));b.setPadding(dp(10),dp(6),dp(10),dp(6));LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.setMargins(0,dp(7),0,dp(3));parent.addView(b,lp);b.setOnClickListener(v->action.run());return b;}
+    private EditText field(LinearLayout r,String name,String value,int type){label(r,name,13,MUTED,true);EditText e=new EditText(this);e.setTextColor(INK);e.setTextSize(15);e.setSingleLine(true);e.setInputType(type);e.setText(value);e.setMinHeight(dp(48));r.addView(e);return e;}
+    private Spinner spinner(LinearLayout r,String[] values,int selected){Spinner s=new Spinner(this);ArrayAdapter<String>a=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,values);a.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);s.setAdapter(a);s.setSelection(Math.max(0,Math.min(values.length-1,selected)));s.setMinimumHeight(dp(48));r.addView(s);return s;}
+    private boolean isActive(){return GatewayService.running||GatewayService.stopping||working||rootTesting;}
+    private void updateStatus(){boolean active=GatewayService.running||GatewayService.stopping;status.setText(GatewayService.status);status.setTextColor(GatewayService.registered?ACCENT:INK);String ep=GatewayService.endpoint.isEmpty()?hostname.getText().toString().trim():GatewayService.endpoint;String a=GatewayService.address;address.setText((ep.isEmpty()?"Server not configured":ep+":"+port.getText().toString())+"\n"+(a.isEmpty()?"LAN address —":"LAN "+a));connection.setText(GatewayService.registered?"iPhone SIP registered":"iPhone not registered");connection.setTextColor(GatewayService.registered?ACCENT:MUTED);audioSummary.setText(gsmPilot.isChecked()?String.valueOf(gsmAudio.getSelectedItem()):"SIM calls disabled");toggle.setText(active?"Stop gateway":"Start gateway");toggle.setEnabled(!working&&!rootTesting&&!GatewayService.stopping);enableTree(settings,!isActive());enableTree(advanced,!isActive());ip.setEnabled(!isActive()&&!autoLan.isChecked());hostname.setEnabled(!isActive()&&!generated);p12pass.setEnabled(!isActive()&&!generated);generate.setEnabled(!isActive()&&!generated&&!LocalIdentity.p12(this).exists());exportCa.setEnabled(!working&&generated&&LocalIdentity.ca(this).exists());if(logs!=null&&diagnostics.getVisibility()==View.VISIBLE&&!logs.getText().toString().equals(GatewayLog.recent()))logs.setText(GatewayLog.recent());}
+    private static void enableTree(LinearLayout root,boolean enabled){for(int i=0;i<root.getChildCount();i++){View v=root.getChildAt(i);if(v instanceof LinearLayout)enableTree((LinearLayout)v,enabled);else if(v instanceof Button||v instanceof EditText||v instanceof CheckBox||v instanceof Spinner)v.setEnabled(enabled);}}
+    private String secret(String name,String fallback){try{return vault.get(name,fallback);}catch(Exception e){return "";}}
+    private boolean saveSettings(){if(hydrating||GatewayService.running||GatewayService.stopping)return false;try{var e=vault.prefs.edit().putBoolean("autoLan",autoLan.isChecked()).putBoolean("gsmPilot",gsmPilot.isChecked()).putInt("gsmAudio",gsmAudio.getSelectedItemPosition()).putInt("audioSource",audioSource.getSelectedItemPosition()).putInt("audioRate",audioRate.getSelectedItemPosition());e.putString("ip",ip.getText().toString()).putString("port",port.getText().toString()).putString("hostname",hostname.getText().toString().trim().toLowerCase(Locale.ROOT)).putString("ssid",ssid.getText().toString()).putString("lpcPort",lpcPort.getText().toString()).putString("user",user.getText().toString()).putBoolean("generatedIdentity",generated);vault.put(e,"accountPassword",pass.getText().toString());if(!generated){vault.put(e,"certificatePassword",p12pass.getText().toString());if(p12!=null)e.putString("certificateUri",p12.toString());}if(!e.commit())throw new IOException("settings write");return true;}catch(Exception e){GatewayLog.add(this,"Settings save failed: "+e.getClass().getSimpleName());toast("Settings could not be saved securely");return false;}}
+    private void generateIdentity(){if(isActive()||generated)return;if(!saveSettings())return;working=true;updateStatus();io.execute(()->{try{LocalIdentity.generate(this,vault);main.post(()->{if(destroyed)return;generated=true;hydrating=true;hostname.setText(vault.prefs.getString("hostname",""));autoLan.setChecked(true);p12pass.setText("");cert.setText("Local hostname identity saved");hydrating=false;GatewayLog.add(this,"Stable local TLS identity generated");toast("Export the CA certificate, then trust it on iPhone");});}catch(Exception e){GatewayLog.add(this,"TLS generation failed: "+e.getClass().getSimpleName());main.post(()->toast("Could not create local identity"));}finally{main.post(()->{working=false;if(!destroyed)updateStatus();});}});}
+    private void chooseExport(int kind){Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(kind==EXPORT_CA?"application/x-x509-ca-cert":"text/plain").putExtra(Intent.EXTRA_TITLE,kind==EXPORT_CA?"GSM-Gateway-CA.cer":"GSM-Gateway-0.6.0-"+new java.text.SimpleDateFormat("yyyyMMdd-HHmmss",Locale.ROOT).format(new Date())+".txt");try{startActivityForResult(i,kind);}catch(Exception e){toast("Document picker unavailable");}}
+    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(result!=RESULT_OK||data==null||data.getData()==null)return;Uri uri=data.getData();if(request==10&&!isActive()){try{getContentResolver().takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION);}catch(Exception e){toast("Provider does not allow persistent access; choose a local file");return;}if(generated){new AlertDialog.Builder(this).setTitle("Switch TLS identity?").setMessage("The generated certificate is kept, but the imported certificate must match the configured hostname. iPhone trust may need updating.").setNegativeButton("Cancel",null).setPositiveButton("Import",(d,w)->importIdentity(uri)).show();}else importIdentity(uri);return;}if(request==EXPORT_LOG||request==EXPORT_CA)io.execute(()->{try(OutputStream out=getContentResolver().openOutputStream(uri,"wt")){if(out==null)throw new IOException();if(request==EXPORT_LOG)GatewayLog.journal(this).exportTo(out);else try(InputStream in=new FileInputStream(LocalIdentity.ca(this))){byte[] b=new byte[4096];int n;while((n=in.read(b))!=-1)out.write(b,0,n);}main.post(()->toast("File exported"));}catch(Exception e){main.post(()->toast("Export failed"));}});}
+    private void importIdentity(Uri uri){p12=uri;generated=false;hydrating=true;autoLan.setChecked(false);hostname.setText("");p12pass.setText("");hydrating=false;cert.setText("Imported TLS identity selected");saveSettings();updateStatus();}
+    private void startGateway(){if(isActive())return;if(gsmPilot.isChecked()&&!CellularController.roleHeld(this)){advanced.setVisibility(View.VISIBLE);toast("Set Gateway as default phone app first");requestDialer();return;}if(!hasPermissions()){requestRequired();return;}if(!saveSettings())return;try{GatewayConfig.load(this);}catch(Exception e){GatewayLog.add(this,"Setup validation failed: "+e.getClass().getSimpleName());settings.setVisibility(View.VISIBLE);toast("Check account, certificate, hostname and Wi-Fi names");return;}try{working=true;toggle.setEnabled(false);startForegroundService(new Intent(this,GatewayService.class).setAction(GatewayService.START));main.postDelayed(()->{working=false;if(!destroyed)updateStatus();},1200);}catch(Exception e){working=false;toast("Could not start foreground service");updateStatus();}}
+    private void stopGateway(){try{startService(new Intent(this,GatewayService.class).setAction(GatewayService.STOP));}catch(Exception e){toast("Unable to stop service");}}
+    private boolean hasPermissions(){if(checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)return false;if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)return false;return !gsmPilot.isChecked()||(checkSelfPermission(android.Manifest.permission.CALL_PHONE)==PackageManager.PERMISSION_GRANTED&&checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE)==PackageManager.PERMISSION_GRANTED);}
+    private void requestRequired(){ArrayList<String> p=new ArrayList<>();p.add(android.Manifest.permission.RECORD_AUDIO);if(gsmPilot.isChecked()){p.add(android.Manifest.permission.CALL_PHONE);p.add(android.Manifest.permission.READ_PHONE_STATE);}if(Build.VERSION.SDK_INT>=33)p.add(android.Manifest.permission.POST_NOTIFICATIONS);requestPermissions(p.toArray(new String[0]),42);}
+    private void requestDialer(){if(isActive())return;android.app.role.RoleManager r=getSystemService(android.app.role.RoleManager.class);if(r!=null&&r.isRoleAvailable(android.app.role.RoleManager.ROLE_DIALER)){if(!r.isRoleHeld(android.app.role.RoleManager.ROLE_DIALER))startActivityForResult(r.createRequestRoleIntent(android.app.role.RoleManager.ROLE_DIALER),41);else toast("Default phone role already granted");}else toast("Default phone role unavailable");}
+    private void detectSsid(){if(isActive())return;if(checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{android.Manifest.permission.ACCESS_FINE_LOCATION,android.Manifest.permission.ACCESS_COARSE_LOCATION},24);return;}try{android.net.wifi.WifiManager wm=getApplicationContext().getSystemService(android.net.wifi.WifiManager.class);String s=wm.getConnectionInfo().getSSID();if(s==null||s.equals("<unknown ssid>")||s.isEmpty()){toast("Enter hotspot or Wi-Fi name manually");return;}if(s.startsWith("\"")&&s.endsWith("\"")&&s.length()>=2)s=s.substring(1,s.length()-1);ssid.setText(GatewayConfig.normalizeSsids(ssid.getText().toString()+","+s));saveSettings();}catch(Exception e){toast("Enter Wi-Fi name manually");}}
+    @Override public void onRequestPermissionsResult(int r,String[] p,int[] g){super.onRequestPermissionsResult(r,p,g);if(r==24&&checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED)detectSsid();if(r==42)toast(hasPermissions()?"Permissions granted; tap Start":"Required permissions missing");}
+    private String localIp(){try{for(java.net.NetworkInterface n:Collections.list(java.net.NetworkInterface.getNetworkInterfaces()))for(java.net.InetAddress a:Collections.list(n.getInetAddresses()))if(a instanceof java.net.Inet4Address&&a.isSiteLocalAddress()&&!a.isLoopbackAddress())return a.getHostAddress();}catch(Exception ignored){}return "";}
+    private void confirmRootTest(boolean gsm){if(isActive()){toast("Stop gateway first");return;}new AlertDialog.Builder(this).setTitle("Root diagnostic").setMessage(gsm?"Use an ordinary active SIM call with a consenting participant. Test measures sample counts and a silent route only.":"This local microphone diagnostic records only aggregate sample counts.").setNegativeButton("Cancel",null).setPositiveButton("Run",(d,w)->{rootTesting=true;updateStatus();io.execute(()->{try{rootRunner.run(getApplicationInfo().sourceDir,gsm,s->GatewayLog.add(this,s));}finally{main.post(()->{rootTesting=false;if(!destroyed)updateStatus();});}});}).show();}
+    private void audioAction(int action){if(checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){requestRequired();return;}GatewayService.audioAction(action);}
+    private void toast(String s){if(!destroyed)Toast.makeText(this,s,Toast.LENGTH_LONG).show();}
+    @Override protected void onResume(){super.onResume();main.removeCallbacks(refresh);main.post(refresh);}
+    @Override protected void onStop(){super.onStop();if(!isActive())saveSettings();main.removeCallbacks(refresh);}
+    @Override protected void onDestroy(){destroyed=true;main.removeCallbacks(refresh);rootRunner.close();io.shutdown();super.onDestroy();}
 }

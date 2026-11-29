@@ -48,7 +48,7 @@ public final class GatewayService extends Service {
                 endpoint=cfg.host.isEmpty()?cfg.ip:cfg.host;
                 wake=getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"gsmgateway:running");wake.setReferenceCounted(false);wake.acquire();
                 log("Gateway foreground service started; audio backend="+cfg.backend+" automatic LAN="+cfg.automatic);
-                if(!ending)reconcile();
+                if(!ending)try{reconcile();}catch(Exception e){log("Initial LAN unavailable: "+e.getClass().getSimpleName());state("Waiting for LAN / retrying");}
                 main.post(()->{if(!ending)main.postDelayed(tick,4000);});
             }catch(Exception e){log("Gateway start failed: "+e.getClass().getSimpleName()+" ("+safeReason(e)+")");state("Setup incomplete");main.post(this::stopRequested);}
             finally{busy=false;}
@@ -70,7 +70,7 @@ public final class GatewayService extends Service {
     private void reconcile()throws Exception{
         if(ending||cfg==null||identity==null)return;
         InetAddress a=LanSelector.choose(this,cfg);
-        if(Objects.equals(a,bound)&&pal!=null){
+        if(Objects.equals(a,bound)&&pal!=null&&!pal.listenerFailed()){
             registered=pal.hasMainRegistration();
             if(mdns!=null&&!mdns.getHostName().equalsIgnoreCase(cfg.host+".")){state("Hostname conflict — reconnect or use manual LAN DNS");}
             return;

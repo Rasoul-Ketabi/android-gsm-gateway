@@ -27,7 +27,8 @@ public final class PalProbe extends WebSocketServer {
     private final Consumer<String> log;
     private final LpcServer lpc;
     private final SipLab sip;
-    private String advertisedHost="";
+    private String advertisedHost="";private volatile boolean listenerFailed;
+    public boolean listenerFailed(){return listenerFailed;}
     public void setAdvertisedHost(String host){advertisedHost=host;}
     private final Map<WebSocket,String> sessions=new ConcurrentHashMap<>();
     private final Map<WebSocket,String> challenges=new ConcurrentHashMap<>();
@@ -181,5 +182,5 @@ public final class PalProbe extends WebSocketServer {
     public boolean sendTest(boolean call)throws Exception{return lpc!=null&&lpc.sendTest(call,user,lastTenant,advertisedHost.isEmpty()?getAddress().getAddress().getHostAddress():advertisedHost,getPort());}
     @Override public void onMessage(WebSocket c,java.nio.ByteBuffer b){c.close(1003,"Text only");}
     @Override public void onClose(WebSocket c,int code,String reason,boolean remote){boolean wasSip=sip.has(c);sip.close(c);sessions.remove(c);challenges.remove(c);String safe=Arrays.asList("SIP authentication failed","Invalid SIP connection","Unsupported path","Authentication failed","Malformed login","Authentication required","Invalid SIP request","SIP authentication required").contains(reason)?reason:"";log.accept((wasSip?"SIP":"PAL/WSS")+" session closed: "+code+(safe.isEmpty()?"":" ("+safe+")"));}
-    @Override public void onError(WebSocket c,Exception e){log.accept("PAL transport error: "+e.getClass().getSimpleName());}
+    @Override public void onError(WebSocket c,Exception e){if(c==null)listenerFailed=true;log.accept("PAL transport error: "+e.getClass().getSimpleName());}
 }

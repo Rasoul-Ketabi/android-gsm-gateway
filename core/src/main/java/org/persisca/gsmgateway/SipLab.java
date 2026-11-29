@@ -12,7 +12,7 @@ final class SipLab {
     private static final long REG_MS=3600000;
     private final SecureRandom random=new SecureRandom();
     private SipGrantCodec codec;
-    synchronized boolean hasMainRegistration(){long now=System.currentTimeMillis();for(Map.Entry<WebSocket,Map<String,Long>> e:registered.entrySet())if(e.getKey().isOpen())for(Map.Entry<String,Long> r:e.getValue().entrySet())if(!r.getKey().endsWith("~video")&&r.getValue()>now)return true;return false;}
+    synchronized boolean hasMainRegistration(){long now=androidFreeNow();for(Map.Entry<WebSocket,Map<String,Long>> e:registered.entrySet())if(e.getKey().isOpen())for(Map.Entry<String,Long> r:e.getValue().entrySet())if(!r.getKey().endsWith("~video")&&r.getValue()>now)return true;return false;}
     synchronized void configureGrantKey(byte[] key){codec=new SipGrantCodec(key);}
     private final Map<WebSocket,Grant> peers=new ConcurrentHashMap<>();
     private final Map<WebSocket,Map<String,Long>> registered=new ConcurrentHashMap<>();
