@@ -14,3 +14,9 @@
 
 ## 0.2.0 LPC lab
 See docs/LPC-LAB.md for implemented scope, limitations and real-device test procedure. New JVM framing tests are run in CI; results must be verified for this commit. Prior 0.1.x test results are historical, and old Python tests expect deliberately unsupported RPC behavior.
+
+## 0.3.0 SIP registration lab
+- User reported successful offline LPC call and message notifications on 0.2.0.
+- Add authenticated SIP WSS /phone, REGISTER, OPTIONS, safe INVITE rejection with 488, no media.
+- Optional local DNS hostname; certificate tool supports DNS SAN and 365-day validity; no automatic DNS or certificate enrollment.
+- User-triggered SSID detection; separate validation errors; six new SIP unit tests, CI pending at authoring.

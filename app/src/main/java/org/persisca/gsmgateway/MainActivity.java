@@ -13,7 +13,7 @@ import java.util.*;
 import java.security.SecureRandom;
 
 public final class MainActivity extends Activity {
-    private EditText ip,port,user,pass,p12pass,ssid,lpcPort;
+    private EditText ip,port,user,pass,p12pass,ssid,lpcPort,hostname;
     private TextView cert,logs;
     private Button start,stop;
     private Uri p12; private PalProbe probe; private LpcServer lpc; private boolean starting, destroyed;
@@ -22,9 +22,12 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle b) {
         super.onCreate(b); getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         ScrollView scroll = new ScrollView(this); LinearLayout root = new LinearLayout(this); root.setOrientation(1); root.setPadding(24,48,24,32); scroll.addView(root); setContentView(scroll);
-        TextView title=new TextView(this); title.setText("GSM Gateway Lab / 0.2.0\nPAL + Local Push laboratory"); title.setTextSize(22); root.addView(title);
+        TextView title=new TextView(this); title.setText("GSM Gateway Lab / 0.3.0\nPAL + Local Push + SIP registration lab"); title.setTextSize(22); root.addView(title);
         ip=field(root,"Private LAN IPv4",localIp(),InputType.TYPE_CLASS_TEXT); port=field(root,"WSS port","8443",InputType.TYPE_CLASS_NUMBER);
-        ssid=field(root,"Exact iPhone Wi-Fi SSID (case sensitive)","",InputType.TYPE_CLASS_TEXT); lpcPort=field(root,"LPC TLS port","3000",InputType.TYPE_CLASS_NUMBER);
+        hostname=field(root,"Optional stable LAN DNS hostname (see README)","",InputType.TYPE_CLASS_TEXT);
+        ssid=field(root,"Exact iPhone Wi-Fi SSID (case sensitive)","",InputType.TYPE_CLASS_TEXT);
+        Button detect=new Button(this);detect.setText("Detect connected Wi-Fi name");root.addView(detect);detect.setOnClickListener(v->detectSsid());
+        lpcPort=field(root,"LPC TLS port","3000",InputType.TYPE_CLASS_NUMBER);
         user=field(root,"Test extension","1001",InputType.TYPE_CLASS_TEXT);
         byte[] random = new byte[16]; new SecureRandom().nextBytes(random); StringBuilder s=new StringBuilder(); for(byte x:random)s.append(String.format(Locale.ROOT,"%02x",x & 255));
         pass=field(root,"Test account password",s.toString(),InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
@@ -40,12 +43,24 @@ public final class MainActivity extends Activity {
         addLog("Keep Android app open. No SMS/call permissions, no external service.");
     }
     private EditText field(LinearLayout r,String name,String value,int type){ TextView l=new TextView(this);l.setText(name);r.addView(l);EditText e=new EditText(this);e.setSingleLine(true);e.setInputType(type);e.setText(value);r.addView(e);return e; }
+    private void detectSsid(){
+        if(checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)!=android.content.pm.PackageManager.PERMISSION_GRANTED){
+            requestPermissions(new String[]{android.Manifest.permission.ACCESS_FINE_LOCATION,android.Manifest.permission.ACCESS_COARSE_LOCATION},24);return;
+        }
+        try{android.net.wifi.WifiManager wm=(android.net.wifi.WifiManager)getApplicationContext().getSystemService(WIFI_SERVICE);
+            String s=wm.getConnectionInfo().getSSID();
+            if(s==null||s.equals("<unknown ssid>")||s.isEmpty()){addLog("SSID unavailable: enable location or enter Wi-Fi name manually");return;}
+            if(s.length()>=2&&s.startsWith("\"")&&s.endsWith("\""))s=s.substring(1,s.length()-1);
+            ssid.setText(s);addLog("Connected Wi-Fi name detected; verify iPhone uses the same network");
+        }catch(Exception e){addLog("SSID detection unavailable; enter manually");}
+    }
+    @Override public void onRequestPermissionsResult(int r,String[] p,int[] g){super.onRequestPermissionsResult(r,p,g);if(r==24&&checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)==android.content.pm.PackageManager.PERMISSION_GRANTED)detectSsid();}
     private String localIp(){try{for(NetworkInterface n:Collections.list(NetworkInterface.getNetworkInterfaces()))for(InetAddress a:Collections.list(n.getInetAddresses()))if(a instanceof Inet4Address && a.isSiteLocalAddress() && !a.isLoopbackAddress())return a.getHostAddress();}catch(Exception ignored){}return "";}
     @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==10 && result==RESULT_OK && data!=null){p12=data.getData();cert.setText("TLS identity selected");}}
     private void addLog(String text){runOnUiThread(()->{if(destroyed)return;lines.addLast(text);while(lines.size()>120)lines.removeFirst();logs.setText(String.join("\n",lines));});}
     private void startProbe(){
         if(starting||probe!=null)return;if(p12==null){addLog("Select a TLS identity first");return;}
-        String host=ip.getText().toString().trim(), ps=port.getText().toString(), u=user.getText().toString(),pw=pass.getText().toString();char[] key=p12pass.getText().toString().toCharArray(); Uri uri=p12; String wifi=ssid.getText().toString(); String lp=lpcPort.getText().toString();
+        String host=ip.getText().toString().trim(), ps=port.getText().toString(), u=user.getText().toString(),pw=pass.getText().toString();char[] key=p12pass.getText().toString().toCharArray(); Uri uri=p12; String wifi=ssid.getText().toString().trim(); String lp=lpcPort.getText().toString(); String dns=hostname.getText().toString().trim().toLowerCase(Locale.ROOT);
         starting=true;start.setEnabled(false);
         io.execute(()->{
             String stage="LAN IPv4 validation"; LpcServer local=null;
@@ -59,7 +74,7 @@ public final class MainActivity extends Activity {
                 int p=Integer.parseInt(ps.trim());
                 if(p<1024||p>65535)throw new IllegalArgumentException("Port must be 1024-65535");
                 stage="Account validation";
-                if(u.trim().isEmpty()||pw.length()<12)throw new IllegalArgumentException("Nonempty user and 12+ character account password required");
+                if(!u.matches("[A-Za-z0-9._-]{1,64}")||pw.length()<12)throw new IllegalArgumentException("Nonempty user and 12+ character account password required");
                 stage="Opening PKCS#12";
                 PalProbe.Identity identity;
                 try(InputStream in=getContentResolver().openInputStream(uri)){
@@ -68,10 +83,15 @@ public final class MainActivity extends Activity {
                     identity=PalProbe.identity(in,key);
                 }
                 addLog("TLS identity loaded successfully");
-                stage="Creating WSS listener";
-                int lport=Integer.parseInt(lp.trim()); if(lport<1024||lport>65535||lport==p||wifi.trim().isEmpty()||wifi.contains(","))throw new IllegalArgumentException("Invalid LPC port or Wi-Fi SSID");
+                stage="LPC port validation";
+                int lport=Integer.parseInt(lp.trim()); if(lport<1024||lport>65535||lport==p)throw new IllegalArgumentException("Invalid LPC port");
+                stage="Wi-Fi SSID validation";if(wifi.isEmpty()||wifi.contains(","))throw new IllegalArgumentException("Invalid SSID");
+                stage="LAN hostname validation";if(!dns.isEmpty()&&!dns.matches("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\\.home\\.arpa"))throw new IllegalArgumentException("Use a local DNS name under home.arpa");
+                stage="Creating LPC listener";
                 local=new LpcServer(a,lport,identity.tls,this::addLog); LpcServer readyLpc=local;
+                stage="Creating WSS listener";
                 PalProbe ready=new PalProbe(new InetSocketAddress(a,p),identity.tls,u,pw,wifi,identity.spki,readyLpc,this::addLog);
+                ready.setAdvertisedHost(dns);
                 addLog("Binding private IPv4 "+a.getHostAddress()+":"+p);
                 runOnUiThread(()->{
                     starting=false;if(destroyed){readyLpc.close();return;}
@@ -85,6 +105,9 @@ public final class MainActivity extends Activity {
                 if(stage.equals("Port validation"))addLog("Use port 1024-65535, e.g. 8443.");
                 if(stage.equals("Account validation"))addLog("Use a nonempty extension and account password of at least 12 characters.");
                 if(stage.contains("PKCS#12"))addLog("Select the .p12 file (not .cer) and enter its own password.");
+                if(stage.equals("Wi-Fi SSID validation"))addLog("Enter the exact nonempty iPhone Wi-Fi SSID (no comma).");
+                if(stage.equals("LPC port validation"))addLog("Use a port 1024-65535 different from WSS, e.g. 3000.");
+                if(stage.equals("LAN hostname validation"))addLog("Leave hostname empty or configure local DNS, e.g. gsm-gateway.home.arpa.");
                 if(stage.equals("Creating WSS listener"))addLog("WSS initialization rejected; report this stage.");
                 runOnUiThread(()->{starting=false;if(!destroyed)start.setEnabled(true);});
             }finally{Arrays.fill(key,'\0');}

@@ -27,3 +27,7 @@ User installed 0.1.0; device showed 192.168.2.104:8443, extension 1001. Start WS
 
 ## 0.2.0 LPC lab
 See docs/LPC-LAB.md for implemented scope, limitations and real-device test procedure. New JVM framing tests are run in CI; results must be verified for this commit. Prior 0.1.x test results are historical, and old Python tests expect deliberately unsupported RPC behavior.
+
+
+## Current test gate (0.3.0)
+See docs/SIP-LAB.md. User confirmed 0.2.0 offline Local Push. New SIP registration and signaling need physical test; no real calls/audio/SMS. Use prior IP/cert first, DNS hostname only after router setup.
