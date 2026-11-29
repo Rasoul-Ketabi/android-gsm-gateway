@@ -18,7 +18,7 @@ final class RtcLab implements LabMedia {
     private final Context context;
     private final Consumer<String> log;
     private final CrashTrace trace;
-    private final int inputSource;
+    private final int inputSource,forcedRate;
     private int selectedSource,selectedRate;
     private final java.util.concurrent.ExecutorService inputWorker=java.util.concurrent.Executors.newSingleThreadExecutor();
     private final AtomicLong capturedSamples=new AtomicLong(),capturePeak=new AtomicLong();
@@ -56,7 +56,7 @@ final class RtcLab implements LabMedia {
     private Result gathering;
     private final Runnable timeout=this::onGatheringTimeout;
     private void onGatheringTimeout(){if(gathering!=null){Result r=gathering;gathering=null;log.accept("WebRTC ICE gathering timeout");r.failed();}}
-    RtcLab(Context c,Consumer<String> logger,int input){context=c.getApplicationContext();log=logger;trace=new CrashTrace(context);inputSource=input;}
+    RtcLab(Context c,Consumer<String> logger,int input,int rate){context=c.getApplicationContext();log=logger;trace=new CrashTrace(context);inputSource=input;forcedRate=rate;}
     private void configureRoute(){
         if(closed)throw new IllegalStateException();
         if(routeChanged)return;
@@ -67,7 +67,7 @@ final class RtcLab implements LabMedia {
         main.post(()->{try{
             configureRoute();step("probe compatible input rate");
             inputWorker.execute(()->{try{
-                AudioInputProbe.Choice choice=AudioInputProbe.choose(inputSource,log);
+                AudioInputProbe.Choice choice=AudioInputProbe.choose(inputSource,forcedRate,log);
                 main.post(()->{if(closed)return;selectedSource=choice.source;selectedRate=choice.rate;log.accept("Selected audio input source="+selectedSource+" rate="+selectedRate);try{prepare(offerer);next.run();}catch(Throwable e){log.accept("Audio setup failed: "+e.getClass().getSimpleName());cb.failed();}});
             }catch(Throwable e){main.post(()->{if(!closed){log.accept("No compatible input profile: "+e.getClass().getSimpleName());cb.failed();}});}});
         }catch(Throwable e){if(!closed)cb.failed();}});

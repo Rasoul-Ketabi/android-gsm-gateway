@@ -4,11 +4,11 @@ import android.os.SystemClock;
 import java.util.function.Consumer;
 final class AudioInputProbe {
  static final class Choice {final int source,rate;Choice(int s,int r){source=s;rate=r;}}
- static Choice choose(int preferred,Consumer<String> log){
+ static Choice choose(int preferred,int forcedRate,Consumer<String> log){
   int[] sources={preferred,MediaRecorder.AudioSource.MIC,MediaRecorder.AudioSource.VOICE_COMMUNICATION,MediaRecorder.AudioSource.VOICE_RECOGNITION};
-  int[] rates={16000,8000,48000,44100,32000};
+  int[] rates=forcedRate==0?new int[]{48000,44100,32000,16000,8000}:new int[]{forcedRate};
   java.util.HashSet<Integer> seen=new java.util.HashSet<>();
-  for(int source:sources){if(!seen.add(source))continue;for(int rate:rates){
+  for(int rate:rates){seen.clear();for(int source:sources){if(!seen.add(source))continue;
    if(Thread.currentThread().isInterrupted())throw new IllegalStateException("Audio probe cancelled");
    if(test(source,rate,log))return new Choice(source,rate);
   }}
