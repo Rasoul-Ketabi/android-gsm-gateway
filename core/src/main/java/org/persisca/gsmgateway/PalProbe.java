@@ -166,6 +166,7 @@ public final class PalProbe extends WebSocketServer {
         catch(UnsupportedOperationException e){try{error(c,id,-32601,"Not implemented by GSM Gateway Lab");}catch(Exception ignored){}}
         catch(Exception e){try{error(c,id,-32602,"Invalid request or parameters");}catch(Exception ignored){}}
     }
+    public void configureGrantKey(byte[] secret){sip.configureGrantKey(SipGrantCodec.scopedKey(secret,user,new String(password,StandardCharsets.UTF_8),spki));}
     public void configureMedia(LabMedia.Factory factory){sip.configure(factory,advertisedHost.isEmpty()?getAddress().getAddress().getHostAddress():advertisedHost);}
     public boolean answerAudio(){return sip.answer();}
     public boolean dialAudio(){return sip.dial();}

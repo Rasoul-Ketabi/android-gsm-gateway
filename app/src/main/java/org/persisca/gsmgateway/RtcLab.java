@@ -23,7 +23,22 @@ final class RtcLab implements LabMedia {
     private long previousTx,previousRx,previousSamples;
     private final Runnable statsTask=this::pollStats;
     private volatile boolean closed;
-    private void reportDirection(String name,String sdp){String direction="default/sendrecv";boolean audio=false;for(String line:sdp.split("\\r?\\n")){if(line.startsWith("m=")){if(audio)break;audio=line.startsWith("m=audio ");}if(audio&&(line.equals("a=sendrecv")||line.equals("a=sendonly")||line.equals("a=recvonly")||line.equals("a=inactive")))direction=line.substring(2);}log.accept("SDP "+name+" audio="+direction);}
+    private void reportDirection(String name,String sdp){log.accept("SDP "+name+" audio="+AudioSdp.direction(sdp));}
+    private void attachAnswerTrack(){
+        step("bind local track to offered audio transceiver");
+        RtpTransceiver selected=null;
+        for(RtpTransceiver t:pc.getTransceivers()){
+            if(t.getMediaType()==MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO&&t.getMid()!=null&&!t.isStopped()){
+                if(selected!=null)throw new IllegalStateException("Multiple offered audio transceivers");
+                selected=t;
+            }
+        }
+        if(selected==null)throw new IllegalStateException("No offered audio transceiver");
+        if(!selected.getSender().setTrack(track,false))throw new IllegalStateException("Audio sender binding failed");
+        selected.getSender().setStreams(Collections.singletonList("lab-stream"));
+        if(!selected.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV))throw new IllegalStateException("Audio direction failed");
+        log.accept("Remote-offer audio sender attached; direction="+selected.getDirection());
+    }
     private static long number(Map<String,Object> m,String k){Object v=m.get(k);return v instanceof Number?((Number)v).longValue():0;}
     private static double decimal(Map<String,Object> m,String k){Object v=m.get(k);return v instanceof Number?((Number)v).doubleValue():0;}
     private void pollStats(){if(closed||pc==null)return;try{pc.getStats(report->{long tx=0,rx=0;double level=0,rxLevel=0;for(RTCStats stat:report.getStatsMap().values()){Map<String,Object> m=stat.getMembers();String type=stat.getType();if(!"audio".equals(m.get("kind"))&&!"audio".equals(m.get("mediaType")))continue;if("outbound-rtp".equals(type))tx+=number(m,"packetsSent");if("inbound-rtp".equals(type)){rx+=number(m,"packetsReceived");rxLevel=Math.max(rxLevel,decimal(m,"audioLevel"));}if("media-source".equals(type))level=Math.max(level,decimal(m,"audioLevel"));}final long sent=tx,received=rx;final double mic=level,remote=rxLevel;main.post(()->{if(closed)return;long samples=capturedSamples.get(),peak=capturePeak.getAndSet(0);log.accept(String.format(Locale.ROOT,"Audio RTP TX +%d RX +%d | mic samples +%d peak %d | level %.4f remote %.4f",Math.max(0,sent-previousTx),Math.max(0,received-previousRx),Math.max(0,samples-previousSamples),peak,mic,remote));previousTx=sent;previousRx=received;previousSamples=samples;});});}catch(Throwable e){log.accept("RTC stats unavailable: "+e.getClass().getSimpleName());}main.postDelayed(statsTask,5000);}
@@ -40,7 +55,7 @@ final class RtcLab implements LabMedia {
     private final Runnable timeout=this::onGatheringTimeout;
     private void onGatheringTimeout(){if(gathering!=null){Result r=gathering;gathering=null;log.accept("WebRTC ICE gathering timeout");r.failed();}}
     RtcLab(Context c,Consumer<String> logger,int input){context=c.getApplicationContext();log=logger;trace=new CrashTrace(context);inputSource=input;}
-    private void prepare(){
+    private void prepare(boolean offerer){
         if(closed)throw new IllegalStateException();
         if(pc!=null)return;
         step("initialize native WebRTC");
@@ -97,7 +112,7 @@ final class RtcLab implements LabMedia {
         step("create audio source and track");
         source=factory.createAudioSource(new MediaConstraints());track=factory.createAudioTrack("lab-audio",source);track.setEnabled(true);
         step("attach local audio track");
-        pc.addTransceiver(track,new RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV,Collections.singletonList("lab-stream")));
+        if(offerer)pc.addTransceiver(track,new RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV,Collections.singletonList("lab-stream")));
         pc.setAudioRecording(true);pc.setAudioPlayout(true);
         main.postDelayed(statsTask,5000);
         log.accept("WebRTC audio engine initialized; local ICE only");
@@ -125,7 +140,7 @@ final class RtcLab implements LabMedia {
         SessionDescription d=pc.getLocalDescription();if(d==null)return;
         Result r=gathering;gathering=null;main.removeCallbacks(timeout);
         if(!d.description.contains("a=candidate:")){log.accept("No local ICE candidate");r.failed();return;}
-        reportDirection("local",d.description);step("ICE gathered; SDP ready");log.accept("WebRTC SDP ready (ICE gathered)");r.ready(d.description);
+        reportDirection("local",d.description);if(!AudioSdp.bidirectional(d.description)){log.accept("Local SDP not bidirectional; refusing one-way lab call");r.failed();return;}step("ICE gathered; SDP ready");log.accept("WebRTC SDP ready (ICE gathered)");r.ready(d.description);
     }
     private void create(boolean answer,Result cb){
         Observer o=new Observer(){public void onCreateSuccess(SessionDescription d){local(d,cb);}public void onCreateFailure(String e){fail(cb);}};
@@ -133,14 +148,15 @@ final class RtcLab implements LabMedia {
         step(answer?"create SDP answer":"create SDP offer");
         try{if(answer)pc.createAnswer(o,c);else pc.createOffer(o,c);}catch(Throwable e){log.accept("Create SDP failed: "+e.getClass().getSimpleName());cb.failed();}
     }
-    public void offer(Result cb){main.post(()->{try{prepare();create(false,cb);}catch(Throwable e){log.accept("WebRTC init failed: "+e.getClass().getSimpleName());cb.failed();}});}
+    public void offer(Result cb){main.post(()->{try{prepare(true);create(false,cb);}catch(Throwable e){log.accept("WebRTC init failed: "+e.getClass().getSimpleName());cb.failed();}});}
     public void answer(String sdp,Result cb){main.post(()->{try{
-        prepare();reportDirection("remote offer",sdp);step("apply remote SDP offer");pc.setRemoteDescription(new Observer(){
-            public void onSetSuccess(){main.post(()->{if(!closed)create(true,cb);});}
+        if(!AudioSdp.bidirectional(sdp)){log.accept("Remote offer is not bidirectional audio");cb.failed();return;}
+        prepare(false);reportDirection("remote offer",sdp);step("apply remote SDP offer");pc.setRemoteDescription(new Observer(){
+            public void onSetSuccess(){main.post(()->{if(!closed){try{attachAnswerTrack();create(true,cb);}catch(Throwable e){log.accept("Offered audio binding failed: "+e.getClass().getSimpleName());cb.failed();}}});}
             public void onSetFailure(String e){fail(cb);}
         },new SessionDescription(SessionDescription.Type.OFFER,sdp));
     }catch(Throwable e){log.accept("WebRTC answer init failed: "+e.getClass().getSimpleName());cb.failed();}});}
-    public void remoteAnswer(String sdp,Result cb){main.post(()->{if(closed||pc==null){cb.failed();return;}reportDirection("remote answer",sdp);step("apply remote SDP answer");try{pc.setRemoteDescription(new Observer(){
+    public void remoteAnswer(String sdp,Result cb){main.post(()->{if(closed||pc==null){cb.failed();return;}reportDirection("remote answer",sdp);if(!AudioSdp.bidirectional(sdp)){log.accept("Remote answer not bidirectional");cb.failed();return;}step("apply remote SDP answer");try{pc.setRemoteDescription(new Observer(){
         public void onSetSuccess(){main.post(()->{if(!closed)cb.ready("");});}
         public void onSetFailure(String e){fail(cb);}
     },new SessionDescription(SessionDescription.Type.ANSWER,sdp));}catch(Throwable e){log.accept("Remote SDP answer failed: "+e.getClass().getSimpleName());cb.failed();}});}

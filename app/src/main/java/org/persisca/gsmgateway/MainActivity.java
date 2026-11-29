@@ -137,6 +137,7 @@ public final class MainActivity extends Activity {
                 stage="Creating WSS listener";
                 PalProbe ready=new PalProbe(new InetSocketAddress(a,p),identity.tls,u,pw,wifi,identity.spki,readyLpc,this::addLog);
                 ready.setAdvertisedHost(dns);
+                stage="SIP grant identity";byte[] grantKey=vault.sipSecret();try{ready.configureGrantKey(grantKey);}finally{Arrays.fill(grantKey,(byte)0);}
                 ready.configureMedia(()->new RtcLab(getApplicationContext(),this::addLog,inputSource));
                 addLog("Binding private IPv4 "+a.getHostAddress()+":"+p);
                 runOnUiThread(()->{

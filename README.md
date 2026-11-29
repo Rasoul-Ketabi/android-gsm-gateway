@@ -1,3 +1,7 @@
+# Android GSM Gateway — 0.4.3 audio negotiation lab
+
+See [test instructions](docs/AUDIO-NEGOTIATION.md).
+
 # Android GSM Gateway — 0.4.1 recovery lab
 
 See [recovery test](docs/RECOVERY-LAB.md).

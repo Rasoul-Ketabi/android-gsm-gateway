@@ -9,9 +9,10 @@ import org.java_websocket.WebSocket;
 
 /** Bounded, authenticated SIP-over-WSS registrar lab. No PSTN/media forwarding. */
 final class SipLab {
-    private static final long TOKEN_MS=300000, REG_MS=3600000;
+    private static final long REG_MS=3600000;
     private final SecureRandom random=new SecureRandom();
-    private final Map<String,Grant> grants=new ConcurrentHashMap<>();
+    private SipGrantCodec codec;
+    synchronized void configureGrantKey(byte[] key){codec=new SipGrantCodec(key);}
     private final Map<WebSocket,Grant> peers=new ConcurrentHashMap<>();
     private final Map<WebSocket,Map<String,Long>> registered=new ConcurrentHashMap<>();
     private final Consumer<String> log;
@@ -28,21 +29,13 @@ final class SipLab {
         Grant(String p,long e){phone=p;expires=e;}
         boolean owns(String p){return phone.equals(p)||(phone+"~video").equals(p);}
     }
-    SipLab(Consumer<String> logger){log=logger;}
-    synchronized String issue(String phone){
-        long now=androidFreeNow();grants.entrySet().removeIf(e->e.getValue().expires<=now);
-        if(grants.size()>=64)throw new IllegalStateException("Too many SIP grants");
-        byte[] b=new byte[32];random.nextBytes(b);
-        String token="Bearer "+Base64.getUrlEncoder().withoutPadding().encodeToString(b);
-        grants.put(token,new Grant(phone,now+TOKEN_MS));return token;
-    }
+    SipLab(Consumer<String> logger){log=logger;byte[] key=new byte[32];random.nextBytes(key);codec=new SipGrantCodec(key);}
+    synchronized String issue(String phone){return codec.issue(phone,System.currentTimeMillis());}
     private static long androidFreeNow(){return System.nanoTime()/1000000L;}
-    boolean open(WebSocket c,String token,String phone){
+    synchronized boolean open(WebSocket c,String token,String phone){
         if(token==null||phone==null||token.length()>128){log.accept("SIP auth rejected: missing or invalid fields");return false;}
-        Grant g=grants.get(token);
-        if(g==null){log.accept("SIP auth rejected: unknown grant");return false;}
-        if(g.expires<=androidFreeNow()){log.accept("SIP auth rejected: expired grant");return false;}
-        if(!g.phone.equals(phone)){log.accept("SIP auth rejected: phone mismatch");return false;}
+        if(!codec.accepts(token,phone,System.currentTimeMillis())){log.accept("SIP auth rejected: invalid, expired or prior-version grant");return false;}
+        Grant g=new Grant(phone,0);
         peers.put(c,g);registered.put(c,new ConcurrentHashMap<>());contacts.put(c,new ConcurrentHashMap<>());log.accept("SIP WSS transport authenticated");return true;
     }
     boolean has(WebSocket c){return peers.containsKey(c);}
@@ -91,6 +84,7 @@ final class SipLab {
     }
     synchronized void receive(WebSocket c,String wire){
         if("\r\n\r\n".equals(wire)){c.send("\r\n");return;}
+        if("\r\n".equals(wire))return;
         Grant g=peers.get(c);Map<String,Long> regs=registered.get(c);
         if(g==null||regs==null){c.close(1008,"SIP authentication required");return;}
         try{

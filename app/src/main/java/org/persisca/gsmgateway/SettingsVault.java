@@ -26,6 +26,10 @@ final class SettingsVault {
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).setKeySize(256).build());
         return kg.generateKey();
     }
+    synchronized byte[] sipSecret()throws Exception{
+        String stored=get("sipSecret","");if(!stored.isEmpty())return Base64.decode(stored,Base64.NO_WRAP);
+        byte[] key=new byte[32];new java.security.SecureRandom().nextBytes(key);SharedPreferences.Editor e=prefs.edit();put(e,"sipSecret",Base64.encodeToString(key,Base64.NO_WRAP));if(!e.commit())throw new java.io.IOException("Grant key storage failed");return key;
+    }
     void put(SharedPreferences.Editor editor,String name,String value)throws Exception{
         Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.ENCRYPT_MODE,key());
         cipher.updateAAD(name.getBytes(StandardCharsets.UTF_8));
