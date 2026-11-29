@@ -19,12 +19,13 @@ final class RtcLab implements LabMedia {
     private final Consumer<String> log;
     private final CrashTrace trace;
     private final int inputSource,forcedRate;
-    private final boolean controlOnly;
+    private final boolean controlOnly,rootMode;
+    private final RootPcmBridge rootPcm;
     private int selectedSource,selectedRate;
     private void startWithProfile(boolean offerer,Result cb,Runnable next,AudioInputProbe.Choice choice){
         if(closed)return;
         selectedSource=choice==null?inputSource:choice.source;selectedRate=choice==null?forcedRate:choice.rate;
-        log.accept(controlOnly?"GSM control-only: no input probe or PCM bridge":choice==null?"Audio input preflight failed; continuing lab call with requested source and "+(selectedRate==0?"platform default rate":selectedRate+" Hz")+"; TX may be unavailable":"Selected audio input source="+selectedSource+" rate="+selectedRate);
+        log.accept(rootMode?"GSM external PCM: no handset microphone or speaker":controlOnly?"GSM control-only: no input probe or PCM bridge":choice==null?"Audio input preflight failed; continuing lab call with requested source and "+(selectedRate==0?"platform default rate":selectedRate+" Hz")+"; TX may be unavailable":"Selected audio input source="+selectedSource+" rate="+selectedRate);
         try{prepare(offerer);next.run();}catch(Throwable e){log.accept("Audio setup failed: "+e.getClass().getSimpleName());cb.failed();}
     }
     private final java.util.concurrent.ExecutorService inputWorker=java.util.concurrent.Executors.newSingleThreadExecutor();
@@ -55,7 +56,7 @@ final class RtcLab implements LabMedia {
         Map<String,Object> m=s.getMembers();String mime=String.valueOf(m.get("mimeType"));if(!mime.matches("audio/[A-Za-z0-9._-]{1,24}"))return "unknown";
         return mime+"/"+number(m,"clockRate");
     }
-    private void pollStats(){if(closed||pc==null)return;try{pc.getStats(report->{long tx=0,rx=0,txBytes=0,rxBytes=0,lost=0,concealed=0;double level=0,rxLevel=0,jitter=0;String txCodec="unknown",rxCodec="unknown";for(RTCStats stat:report.getStatsMap().values()){Map<String,Object> m=stat.getMembers();String type=stat.getType();if(!"audio".equals(m.get("kind"))&&!"audio".equals(m.get("mediaType")))continue;if("outbound-rtp".equals(type)){tx+=number(m,"packetsSent");txBytes+=number(m,"bytesSent");txCodec=codecName(report.getStatsMap(),m);}if("inbound-rtp".equals(type)){rx+=number(m,"packetsReceived");rxBytes+=number(m,"bytesReceived");lost+=number(m,"packetsLost");concealed+=number(m,"concealedSamples");jitter=Math.max(jitter,decimal(m,"jitter"));rxCodec=codecName(report.getStatsMap(),m);rxLevel=Math.max(rxLevel,decimal(m,"audioLevel"));}if("media-source".equals(type))level=Math.max(level,decimal(m,"audioLevel"));}final long sent=tx,received=rx,sentBytes=txBytes,receivedBytes=rxBytes,loss=lost,conceal=concealed;final double jitterMs=jitter*1000;final String sendCodec=txCodec,receiveCodec=rxCodec;final double mic=level,remote=rxLevel;main.post(()->{if(closed)return;long samples=capturedSamples.get(),peak=capturePeak.getAndSet(0);log.accept(String.format(Locale.ROOT,"Audio RTP TX +%d RX +%d | mic samples +%d peak %d | level %.4f remote %.4f",Math.max(0,sent-previousTx),Math.max(0,received-previousRx),Math.max(0,samples-previousSamples),peak,mic,remote));long now=android.os.SystemClock.elapsedRealtime();if(previousQualityMs>0&&now>previousQualityMs){double dt=now-previousQualityMs;log.accept(String.format(Locale.ROOT,"RTP quality TX %s %.1f kbps RX %s %.1f kbps | RX jitter %.2f ms lost(total) %d concealed(total) %d",sendCodec,Math.max(0,sentBytes-previousTxBytes)*8/dt,receiveCodec,Math.max(0,receivedBytes-previousRxBytes)*8/dt,jitterMs,loss,conceal));}previousQualityMs=now;previousTxBytes=sentBytes;previousRxBytes=receivedBytes;previousTx=sent;previousRx=received;previousSamples=samples;});});}catch(Throwable e){log.accept("RTC stats unavailable: "+e.getClass().getSimpleName());}main.postDelayed(statsTask,5000);}
+    private void pollStats(){if(closed||pc==null)return;try{pc.getStats(report->{long tx=0,rx=0,txBytes=0,rxBytes=0,lost=0,concealed=0;double level=0,rxLevel=0,jitter=0;String txCodec="unknown",rxCodec="unknown";for(RTCStats stat:report.getStatsMap().values()){Map<String,Object> m=stat.getMembers();String type=stat.getType();if(!"audio".equals(m.get("kind"))&&!"audio".equals(m.get("mediaType")))continue;if("outbound-rtp".equals(type)){tx+=number(m,"packetsSent");txBytes+=number(m,"bytesSent");txCodec=codecName(report.getStatsMap(),m);}if("inbound-rtp".equals(type)){rx+=number(m,"packetsReceived");rxBytes+=number(m,"bytesReceived");lost+=number(m,"packetsLost");concealed+=number(m,"concealedSamples");jitter=Math.max(jitter,decimal(m,"jitter"));rxCodec=codecName(report.getStatsMap(),m);rxLevel=Math.max(rxLevel,decimal(m,"audioLevel"));}if("media-source".equals(type))level=Math.max(level,decimal(m,"audioLevel"));}final long sent=tx,received=rx,sentBytes=txBytes,receivedBytes=rxBytes,loss=lost,conceal=concealed;final double jitterMs=jitter*1000;final String sendCodec=txCodec,receiveCodec=rxCodec;final double mic=level,remote=rxLevel;main.post(()->{if(closed)return;long samples=capturedSamples.get(),peak=capturePeak.getAndSet(0);log.accept(String.format(Locale.ROOT,"Audio RTP TX +%d RX +%d | mic samples +%d peak %d | level %.4f remote %.4f",Math.max(0,sent-previousTx),Math.max(0,received-previousRx),Math.max(0,samples-previousSamples),peak,mic,remote));long now=android.os.SystemClock.elapsedRealtime();if(previousQualityMs>0&&now>previousQualityMs){double dt=now-previousQualityMs;log.accept(String.format(Locale.ROOT,"RTP quality TX %s %.1f kbps RX %s %.1f kbps | RX jitter %.2f ms lost(total) %d concealed(total) %d",sendCodec,Math.max(0,sentBytes-previousTxBytes)*8/dt,receiveCodec,Math.max(0,receivedBytes-previousRxBytes)*8/dt,jitterMs,loss,conceal));}if(rootPcm!=null)log.accept(rootPcm.stats());previousQualityMs=now;previousTxBytes=sentBytes;previousRxBytes=receivedBytes;previousTx=sent;previousRx=received;previousSamples=samples;});});}catch(Throwable e){log.accept("RTC stats unavailable: "+e.getClass().getSimpleName());}main.postDelayed(statsTask,5000);}
     private void step(String label){trace.stage(label);log.accept("RTC step: "+label);android.util.Log.i("GsmGatewayRTC",label);}
     private final Handler main=new Handler(Looper.getMainLooper());
     private PeerConnectionFactory factory;
@@ -69,7 +70,9 @@ final class RtcLab implements LabMedia {
     private final Runnable timeout=this::onGatheringTimeout;
     private void onGatheringTimeout(){if(gathering!=null){Result r=gathering;gathering=null;log.accept("WebRTC ICE gathering timeout");r.failed();}}
     RtcLab(Context c,Consumer<String> logger,int input,int rate){this(c,logger,input,rate,false);}
-    RtcLab(Context c,Consumer<String> logger,int input,int rate,boolean control){context=c.getApplicationContext();log=logger;trace=new CrashTrace(context);inputSource=input;forcedRate=rate;controlOnly=control;}
+    RtcLab(Context c,Consumer<String> logger,int input,int rate,boolean control){this(c,logger,input,rate,control,false);}
+    RtcLab(Context c,Consumer<String> logger,int input,int rate,boolean control,boolean root){context=c.getApplicationContext();log=logger;trace=new CrashTrace(context);inputSource=input;forcedRate=rate;controlOnly=control;rootMode=control&&root;rootPcm=rootMode?new RootPcmBridge(context,log):null;}
+    @Override public void cellularActive(){if(rootPcm!=null&&!closed)rootPcm.start();}
     private void configureRoute(){
         if(closed)throw new IllegalStateException();
         if(routeChanged)return;
@@ -78,7 +81,7 @@ final class RtcLab implements LabMedia {
     }
     private void probeThen(boolean offerer,Result cb,Runnable next){
         main.post(()->{try{
-            if(controlOnly){log.accept("GSM control-only: microphone and playout disabled");startWithProfile(offerer,cb,next,null);return;}
+            if(controlOnly){log.accept(rootMode?"GSM Root PCM selected; waiting for active cellular call":"GSM control-only: microphone and playout disabled");startWithProfile(offerer,cb,next,null);return;}
             configureRoute();step("probe compatible input rate");
             inputWorker.execute(()->{try{
                 AudioInputProbe.Choice choice=AudioInputProbe.choose(inputSource,forcedRate,log);
@@ -95,19 +98,19 @@ final class RtcLab implements LabMedia {
         if(!controlOnly)configureRoute();
         step("create Java audio device module");
         JavaAudioDeviceModule.Builder builder=JavaAudioDeviceModule.builder(context).setAudioSource(selectedSource);
-        if(selectedRate>0)builder.setInputSampleRate(selectedRate);
+        if(rootMode){builder.setSampleRate(48000).setUseStereoInput(false).setUseStereoOutput(false).setAudioBufferCallback(rootPcm::capture).setPlaybackSamplesReadyCallback(rootPcm);}else if(selectedRate>0)builder.setInputSampleRate(selectedRate);
         adm=builder
             .setUseHardwareAcousticEchoCanceler(false).setUseHardwareNoiseSuppressor(false)
             .setSamplesReadyCallback(samples->{
                 byte[] b=samples.getData();long peak=0;for(int i=0;i+1<b.length;i+=2){int sample=(short)((b[i]&255)|(b[i+1]<<8));peak=Math.max(peak,Math.abs(sample));}
-                capturedSamples.addAndGet(b.length/2);final long max=peak;capturePeak.getAndUpdate(x->Math.max(x,max));
+                if(!rootMode)capturedSamples.addAndGet(b.length/2);final long max=peak;capturePeak.getAndUpdate(x->Math.max(x,max));
             })
             .setAudioRecordStateCallback(new JavaAudioDeviceModule.AudioRecordStateCallback(){
-                public void onWebRtcAudioRecordStart(){log.accept("Android microphone STARTED source="+selectedSource+" rate="+(selectedRate==0?"platform default":Integer.toString(selectedRate)));}
+                public void onWebRtcAudioRecordStart(){log.accept(rootMode?"External PCM record clock STARTED":"Android microphone STARTED source="+selectedSource+" rate="+(selectedRate==0?"platform default":Integer.toString(selectedRate)));}
                 public void onWebRtcAudioRecordStop(){log.accept("Android microphone STOPPED");}
             })
             .setAudioTrackStateCallback(new JavaAudioDeviceModule.AudioTrackStateCallback(){
-                public void onWebRtcAudioTrackStart(){log.accept("Android speaker playback STARTED");}
+                public void onWebRtcAudioTrackStart(){log.accept(rootMode?"External PCM playout STARTED (no speaker)":"Android speaker playback STARTED");}
                 public void onWebRtcAudioTrackStop(){log.accept("Android speaker playback STOPPED");}
             })
             .setAudioRecordErrorCallback(new JavaAudioDeviceModule.AudioRecordErrorCallback(){
@@ -116,7 +119,8 @@ final class RtcLab implements LabMedia {
                 public void onWebRtcAudioRecordError(String e){log.accept("Android microphone RUNTIME ERROR: "+DiagnosticJournal.safeLine(e==null?"unknown":e));}
             })
             .createAudioDeviceModule();
-        adm.setMicrophoneMute(controlOnly);adm.setSpeakerMute(controlOnly);
+        if(rootMode)adm.setAudioRecordEnabled(false);
+        adm.setMicrophoneMute(controlOnly&&!rootMode);adm.setSpeakerMute(controlOnly&&!rootMode);
         step("create peer connection factory");
         factory=PeerConnectionFactory.builder().setAudioDeviceModule(adm).createPeerConnectionFactory();
         PeerConnection.RTCConfiguration cfg=new PeerConnection.RTCConfiguration(Collections.emptyList());
@@ -141,10 +145,10 @@ final class RtcLab implements LabMedia {
         });
         if(pc==null)throw new IllegalStateException("PeerConnection creation failed");
         step("create audio source and track");
-        source=factory.createAudioSource(new MediaConstraints());track=factory.createAudioTrack("lab-audio",source);track.setEnabled(!controlOnly);
+        source=factory.createAudioSource(new MediaConstraints());track=factory.createAudioTrack("lab-audio",source);track.setEnabled(!controlOnly||rootMode);
         step("attach local audio track");
         if(offerer)pc.addTransceiver(track,new RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV,Collections.singletonList("lab-stream")));
-        pc.setAudioRecording(!controlOnly);pc.setAudioPlayout(!controlOnly);
+        pc.setAudioRecording(!controlOnly||rootMode);pc.setAudioPlayout(!controlOnly||rootMode);
         main.postDelayed(statsTask,5000);
         log.accept("WebRTC audio engine initialized; local ICE only");
     }
@@ -191,7 +195,7 @@ final class RtcLab implements LabMedia {
         public void onSetSuccess(){main.post(()->{if(!closed)cb.ready("");});}
         public void onSetFailure(String e){fail(cb);}
     },new SessionDescription(SessionDescription.Type.ANSWER,sdp));}catch(Throwable e){log.accept("Remote SDP answer failed: "+e.getClass().getSimpleName());cb.failed();}});}
-    public void close(){main.post(()->{
+    public void close(){if(rootPcm!=null)rootPcm.close();main.post(()->{
         if(closed)return;closed=true;inputWorker.shutdownNow();main.removeCallbacks(statsTask);step("release native audio");gathering=null;main.removeCallbacks(timeout);
         try{if(pc!=null){pc.close();pc.dispose();}}catch(Exception ignored){}
         try{if(track!=null)track.dispose();if(source!=null)source.dispose();if(factory!=null)factory.dispose();if(adm!=null)adm.release();}catch(Exception ignored){}

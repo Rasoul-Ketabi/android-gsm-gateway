@@ -21,7 +21,7 @@ final class CellularController implements GsmControl {
     private volatile boolean enabled;
     CellularController(Context c,Consumer<String> logger){context=c.getApplicationContext();log=logger;}
     static boolean roleHeld(Context c){RoleManager r=c.getSystemService(RoleManager.class);return r!=null&&r.isRoleAvailable(RoleManager.ROLE_DIALER)&&r.isRoleHeld(RoleManager.ROLE_DIALER);}
-    void enable(PalProbe p){pal=p;enabled=true;session=this;log.accept("Cellular control pilot armed; NO PCM bridge; handset audio only");}
+    void enable(PalProbe p){pal=p;enabled=true;session=this;log.accept("Cellular pilot armed; consult selected media backend");}
     void disable(){enabled=false;pal=null;if(session==this){session=null;if(pendingId!=null)pendingCancelled=true;for(Map.Entry<Call,String> e:calls.entrySet())e.setValue(null);}}
     @Override public boolean place(String id,String number){
         if(!enabled||!GsmControl.ordinaryNumber(number))return false;
@@ -42,12 +42,12 @@ final class CellularController implements GsmControl {
             pendingId=id;pendingNumber=number;pendingCancelled=false;
             Bundle extras=new Bundle();extras.putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE,account);
             tm.placeCall(Uri.fromParts("tel",number,null),extras);
-            log.accept("Telecom outgoing request placed (control only)");
+            log.accept("Telecom outgoing request placed");
             MAIN.postDelayed(()->{if(id.equals(pendingId)){pendingId=null;pendingNumber=null;pendingCancelled=false;state(id,3);}},15000);
         }catch(Exception e){pendingId=null;pendingNumber=null;pendingCancelled=false;log.accept("Telecom place failed: "+e.getClass().getSimpleName());state(id,3);}
     }
     private void state(String id,int state){PalProbe p=pal;if(enabled&&p!=null)try{p.cellularState(id,state);}catch(Exception e){log.accept("Cellular signaling state failed");}}
-    @Override public void answer(String id){MAIN.post(()->{if(!enabled||session!=this)return;Call c=find(id);if(c!=null&&c.getState()==Call.STATE_RINGING){c.answer(android.telecom.VideoProfile.STATE_AUDIO_ONLY);log.accept("Cellular call answered by iPhone (control only)");}});}
+    @Override public void answer(String id){MAIN.post(()->{if(!enabled||session!=this)return;Call c=find(id);if(c!=null&&c.getState()==Call.STATE_RINGING){c.answer(android.telecom.VideoProfile.STATE_AUDIO_ONLY);log.accept("Cellular call answered by iPhone");}});}
     @Override public void end(String id,boolean rejectRinging){MAIN.post(()->{
         if(!enabled||session!=this)return;
         if(id.equals(pendingId)){pendingCancelled=true;return;}

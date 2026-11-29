@@ -20,7 +20,7 @@ public final class PrivilegedAudioProbe {
     private static void set(Object instance,Class<?> type,String field,Object value)throws Exception{
         Field f=type.getDeclaredField(field);f.setAccessible(true);f.set(instance,value);
     }
-    private static Context initialize()throws Exception{
+    static Context initialize(Consumer<String> logger)throws Exception{
         if(Looper.getMainLooper()==null)Looper.prepareMainLooper();
         Class<?> at=Class.forName("android.app.ActivityThread");
         Constructor<?> ctor=at.getDeclaredConstructor();ctor.setAccessible(true);
@@ -30,7 +30,7 @@ public final class PrivilegedAudioProbe {
             Constructor<?> c=data.getDeclaredConstructor();c.setAccessible(true);
             Object bind=c.newInstance();ApplicationInfo ai=new ApplicationInfo();ai.packageName="root";ai.uid=0;
             set(bind,data,"appInfo",ai);set(thread,at,"mBoundApplication",bind);
-        }catch(Exception e){report("AppBindData workaround unavailable: "+e.getClass().getSimpleName());}
+        }catch(Exception e){logger.accept("AppBindData workaround unavailable: "+e.getClass().getSimpleName());}
         try{
             Class<?> cc=Class.forName("android.app.ConfigurationController"), internal=Class.forName("android.app.ActivityThreadInternal");
             Constructor<?> c=cc.getDeclaredConstructor(internal);c.setAccessible(true);set(thread,at,"mConfigurationController",c.newInstance(thread));
@@ -44,15 +44,17 @@ public final class PrivilegedAudioProbe {
             @android.annotation.TargetApi(31) @Override public android.content.AttributionSource getAttributionSource(){return new android.content.AttributionSource.Builder(0).setPackageName("root").build();}
         };
     }
+    static AudioManager manager(Context context){
+        try{Constructor<AudioManager> ctor=AudioManager.class.getDeclaredConstructor(Context.class);ctor.setAccessible(true);return ctor.newInstance(context);}
+        catch(Exception e){return (AudioManager)context.getSystemService(Context.AUDIO_SERVICE);}
+    }
     public static void main(String[] args){
         // A bounded one-shot process even if a vendor audio API hangs.
         Thread watchdog=new Thread(()->{SystemClock.sleep(20000);report("Helper watchdog expired");Runtime.getRuntime().halt(124);},"root-probe-timeout");watchdog.setDaemon(true);watchdog.start();
         int uid=android.os.Process.myUid();report("Helper actual UID="+uid);
         if(uid!=0||args.length!=1||(!args[0].equals("mic")&&!args[0].equals("gsm"))){report("Root UID or explicit mode required");System.exit(2);return;}
         try{
-            Context context=initialize();AudioManager manager;
-            try{Constructor<AudioManager> ctor=AudioManager.class.getDeclaredConstructor(Context.class);ctor.setAccessible(true);manager=ctor.newInstance(context);}
-            catch(Exception e){manager=(AudioManager)context.getSystemService(Context.AUDIO_SERVICE);}
+            Context context=initialize(PrivilegedAudioProbe::report);AudioManager manager=manager(context);
             int mode=manager.getMode();report("Audio mode="+mode);
             if(args[0].equals("mic")){
                 if(mode==AudioManager.MODE_IN_CALL){report("End cellular call before microphone probe");System.exit(3);return;}

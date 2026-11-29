@@ -26,7 +26,7 @@ final class SipLab {
         Dialog d=call;if(d==null||!id.equals(d.gsmId))return;
         if(state==3){d.gsmEnded=true;hangup();return;}
         if(d.incoming&&state==1&&"gsm-dialing".equals(d.state)){d.socket.send(response(d.request,180,"Ringing",localContact()));return;}
-        if(d.incoming&&state==2&&"gsm-dialing".equals(d.state)){d.state="ringing";answer();}
+        if(state==2){if(d.incoming&&"gsm-dialing".equals(d.state)){d.state="ringing";answer();}if(d.media!=null)d.media.cellularActive();}
     }
     synchronized boolean gsmIncoming(String id,String caller){return gsm!=null&&gsmMedia!=null&&dialInternal(id,GsmControl.ordinaryNumber(caller)?caller:"anonymous");}
     private String host="gateway.invalid";
@@ -160,7 +160,7 @@ final class SipLab {
         String to=r.one("to");d.local=to.toLowerCase(Locale.ROOT).contains(";tag=")?to:to+";tag="+UUID.nameUUIDFromBytes(d.id.getBytes(StandardCharsets.UTF_8)).toString().replace("-","");
         d.target=uri(r.one("contact"));call=d;
         c.send(response(r,100,"Trying",""));
-        if(real){d.gsmId=tag();d.state="gsm-dialing";if(!gsm.place(d.gsmId,number)){d.gsmEnded=true;c.send(response(r,480,"Cellular Unavailable",""));finish();return;}log.accept("SIP cellular control request accepted; no bridged media");timer.schedule(()->{synchronized(this){if(call==d&&"gsm-dialing".equals(d.state)){d.socket.send(response(d.request,480,"Temporarily Unavailable",""));finish();}}},60,TimeUnit.SECONDS);return;}
+        if(real){d.gsmId=tag();d.state="gsm-dialing";if(!gsm.place(d.gsmId,number)){d.gsmEnded=true;c.send(response(r,480,"Cellular Unavailable",""));finish();return;}log.accept("SIP cellular control request accepted");timer.schedule(()->{synchronized(this){if(call==d&&"gsm-dialing".equals(d.state)){d.socket.send(response(d.request,480,"Temporarily Unavailable",""));finish();}}},60,TimeUnit.SECONDS);return;}
         c.send(response(r,180,"Ringing",localContact()));
         log.accept("Incoming SIP lab call: tap ANSWER AUDIO CALL on Android");
         timer.schedule(()->{synchronized(this){if(call==d&&("ringing".equals(d.state)||"negotiating".equals(d.state))){d.socket.send(response(d.request,480,"Temporarily Unavailable",""));finish();}}},35,TimeUnit.SECONDS);
@@ -188,7 +188,7 @@ final class SipLab {
         if(socket==null)return false;
         Dialog d=new Dialog(socket,false,tag()+"@"+host);d.state="preparing";d.gsmId=gsmId;d.local="<sip:"+caller+"@"+host+">;tag="+tag();d.remote="<sip:"+phone+"@"+host+">";d.target=uri(contact);d.branch="z9hG4bK"+tag();call=d;
         try{d.media=(d.gsmId==null?mediaFactory:gsmMedia).create();d.media.offer(new LabMedia.Result(){
-            public void ready(String sdp){synchronized(SipLab.this){if(call!=d)return;try{d.socket.send(wire(d,"INVITE",d.cseq,d.branch,sdp));d.state="calling";log.accept(d.gsmId==null?"SIP outgoing INVITE sent to foreground iPhone":"Cellular ringing mirrored to registered iPhone (control only)");timer.schedule(()->{synchronized(SipLab.this){if(call==d&&"calling".equals(d.state)){hangup();}}},35,TimeUnit.SECONDS);}catch(Exception e){finish();}}}
+            public void ready(String sdp){synchronized(SipLab.this){if(call!=d)return;try{d.socket.send(wire(d,"INVITE",d.cseq,d.branch,sdp));d.state="calling";log.accept(d.gsmId==null?"SIP outgoing INVITE sent to foreground iPhone":"Cellular ringing mirrored to registered iPhone");timer.schedule(()->{synchronized(SipLab.this){if(call==d&&"calling".equals(d.state)){hangup();}}},35,TimeUnit.SECONDS);}catch(Exception e){finish();}}}
             public void failed(){synchronized(SipLab.this){if(call==d)finish();}}
         });return true;}catch(Throwable e){finish();return false;}
     }

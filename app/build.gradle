@@ -2,10 +2,53 @@ plugins { id 'com.android.application' }
 android {
     namespace 'org.persisca.gsmgateway'
     compileSdk 35
-    defaultConfig { applicationId 'org.persisca.gsmgateway'; minSdk 30; targetSdk 35; versionCode 14; versionName '0.5.1-route-quality' }
+    defaultConfig { applicationId 'org.persisca.gsmgateway'; minSdk 30; targetSdk 35; versionCode 15; versionName '0.5.2-root-pcm-pilot' }
     sourceSets { main.java.srcDirs += '../core/src/main/java' }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }
-dependencies { implementation 'org.java-websocket:Java-WebSocket:1.5.7'; implementation 'org.slf4j:slf4j-nop:2.0.16'; implementation 'io.github.webrtc-sdk:android:125.6422.07' }
+dependencies { implementation 'org.java-websocket:Java-WebSocket:1.5.7'; implementation 'org.slf4j:slf4j-nop:2.0.16' }
 
 dependencies { testImplementation 'junit:junit:4.13.2'; testImplementation 'org.json:json:20240303' }
+
+
+// Keep native WebRTC and its original Java classes except the explicitly patched playout class.
+// The standard path in WebRtcAudioTrack is retained; external mode never opens a physical track.
+configurations {
+    originalWebRtc { canBeConsumed = false; canBeResolved = true; transitive = false }
+}
+dependencies { originalWebRtc 'io.github.webrtc-sdk:android:125.6422.07@aar' }
+def patchedWebRtc = layout.buildDirectory.file("generated/webrtc/libwebrtc-gateway.aar")
+def patchWebRtc = tasks.register("patchWebRtcAar") {
+    inputs.files(configurations.originalWebRtc)
+    outputs.file(patchedWebRtc)
+    doLast {
+        def target = patchedWebRtc.get().asFile
+        target.parentFile.mkdirs()
+        int removed = 0
+        new java.util.zip.ZipFile(configurations.originalWebRtc.singleFile).withCloseable { aar ->
+            new java.util.zip.ZipOutputStream(new FileOutputStream(target)).withCloseable { out ->
+                aar.entries().each { e ->
+                    out.putNextEntry(new java.util.zip.ZipEntry(e.name))
+                    if (e.name == 'classes.jar') {
+                        def bytes = new ByteArrayOutputStream()
+                        new java.util.zip.ZipInputStream(aar.getInputStream(e)).withCloseable { jin ->
+                            new java.util.zip.ZipOutputStream(bytes).withCloseable { jout ->
+                                for (def j = jin.nextEntry; j != null; j = jin.nextEntry) {
+                                    if (j.name == 'org/webrtc/audio/WebRtcAudioTrack.class' || j.name.startsWith('org/webrtc/audio/WebRtcAudioTrack$')) { removed++; continue }
+                                    jout.putNextEntry(new java.util.zip.ZipEntry(j.name))
+                                    jout.write(jin.readAllBytes()); jout.closeEntry()
+                                }
+                            }
+                        }
+                        out.write(bytes.toByteArray())
+                    } else { aar.getInputStream(e).withCloseable { out.write(it.readAllBytes()) } }
+                    out.closeEntry()
+                }
+            }
+        }
+        if (removed < 2) throw new GradleException("Expected WebRTC playout classes not found")
+        logger.lifecycle("Replaced "+removed+" original WebRTC playout classes; native libraries unchanged")
+    }
+}
+dependencies { implementation files(patchedWebRtc).builtBy(patchWebRtc) }
+tasks.named('preBuild').configure { dependsOn(patchWebRtc) }
