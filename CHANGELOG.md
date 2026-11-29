@@ -20,3 +20,7 @@ See docs/LPC-LAB.md for implemented scope, limitations and real-device test proc
 - Add authenticated SIP WSS /phone, REGISTER, OPTIONS, safe INVITE rejection with 488, no media.
 - Optional local DNS hostname; certificate tool supports DNS SAN and 365-day validity; no automatic DNS or certificate enrollment.
 - User-triggered SSID detection; separate validation errors; six new SIP unit tests, CI pending at authoring.
+
+
+## 0.4.0 foreground audio lab
+See docs/AUDIO-LAB.md. Native WebRTC foreground audio, one experimental SIP dialog, manual microphone permission, increased separate WSS limits; device validation pending. No GSM/SMS or locked incoming audio integration.

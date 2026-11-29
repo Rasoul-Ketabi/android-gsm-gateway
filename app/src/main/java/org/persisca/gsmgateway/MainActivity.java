@@ -22,7 +22,7 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle b) {
         super.onCreate(b); getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         ScrollView scroll = new ScrollView(this); LinearLayout root = new LinearLayout(this); root.setOrientation(1); root.setPadding(24,48,24,32); scroll.addView(root); setContentView(scroll);
-        TextView title=new TextView(this); title.setText("GSM Gateway Lab / 0.3.0\nPAL + Local Push + SIP registration lab"); title.setTextSize(22); root.addView(title);
+        TextView title=new TextView(this); title.setText("GSM Gateway Lab / 0.4.0\nPAL + LPC + WebRTC audio lab"); title.setTextSize(22); root.addView(title);
         ip=field(root,"Private LAN IPv4",localIp(),InputType.TYPE_CLASS_TEXT); port=field(root,"WSS port","8443",InputType.TYPE_CLASS_NUMBER);
         hostname=field(root,"Optional stable LAN DNS hostname (see README)","",InputType.TYPE_CLASS_TEXT);
         ssid=field(root,"Exact iPhone Wi-Fi SSID (case sensitive)","",InputType.TYPE_CLASS_TEXT);
@@ -30,7 +30,7 @@ public final class MainActivity extends Activity {
         lpcPort=field(root,"LPC TLS port","3000",InputType.TYPE_CLASS_NUMBER);
         user=field(root,"Test extension","1001",InputType.TYPE_CLASS_TEXT);
         byte[] random = new byte[16]; new SecureRandom().nextBytes(random); StringBuilder s=new StringBuilder(); for(byte x:random)s.append(String.format(Locale.ROOT,"%02x",x & 255));
-        pass=field(root,"Test account password",s.toString(),InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        pass=field(root,"Test account password",s.toString(),InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
         Button pick=new Button(this); pick.setText("Select local TLS PKCS#12 file"); root.addView(pick);
         cert=new TextView(this); cert.setText("No TLS identity selected"); root.addView(cert);
         pick.setOnClickListener(v->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,10);});
@@ -39,8 +39,11 @@ public final class MainActivity extends Activity {
         stop=new Button(this);stop.setText("Stop");stop.setEnabled(false);root.addView(stop);stop.setOnClickListener(v->stopProbe());
         Button msg=new Button(this);msg.setText("Send TEST message notification");root.addView(msg);msg.setOnClickListener(v->testPush(false));
         Button call=new Button(this);call.setText("Send TEST call ring (no audio)");root.addView(call);call.setOnClickListener(v->new android.app.AlertDialog.Builder(this).setMessage("This sends a lab call notification to your paired iPhone. No real call or audio.").setNegativeButton("Cancel",null).setPositiveButton("Send",(d,w)->testPush(true)).show());
+        Button answer=new Button(this);answer.setText("ANSWER AUDIO CALL");root.addView(answer);answer.setOnClickListener(v->audioAction(true));
+        Button dial=new Button(this);dial.setText("CALL REGISTERED IPHONE (audio)");root.addView(dial);dial.setOnClickListener(v->audioAction(false));
+        Button end=new Button(this);end.setText("END / REJECT AUDIO CALL");root.addView(end);end.setOnClickListener(v->{PalProbe p=probe;if(p!=null)io.execute(()->{try{if(!p.hangupAudio())addLog("No active audio call");}catch(Exception e){addLog("Hangup failed");}});});
         logs=new TextView(this);logs.setTextIsSelectable(true);root.addView(logs);
-        addLog("Keep Android app open. No SMS/call permissions, no external service.");
+        addLog("Keep Android app open. Audio lab only; microphone used on explicit answer/dial. No GSM/SMS.");
     }
     private EditText field(LinearLayout r,String name,String value,int type){ TextView l=new TextView(this);l.setText(name);r.addView(l);EditText e=new EditText(this);e.setSingleLine(true);e.setInputType(type);e.setText(value);r.addView(e);return e; }
     private void detectSsid(){
@@ -92,11 +95,12 @@ public final class MainActivity extends Activity {
                 stage="Creating WSS listener";
                 PalProbe ready=new PalProbe(new InetSocketAddress(a,p),identity.tls,u,pw,wifi,identity.spki,readyLpc,this::addLog);
                 ready.setAdvertisedHost(dns);
+                ready.configureMedia(()->new RtcLab(getApplicationContext(),this::addLog));
                 addLog("Binding private IPv4 "+a.getHostAddress()+":"+p);
                 runOnUiThread(()->{
-                    starting=false;if(destroyed){readyLpc.close();return;}
+                    starting=false;if(destroyed){readyLpc.close();ready.shutdownMedia();return;}
                     try{lpc=readyLpc;probe=ready;readyLpc.start();ready.start();stop.setEnabled(true);}
-                    catch(RuntimeException e){probe=null;lpc=null;readyLpc.close();addLog("WSS thread start failed: "+e.getClass().getSimpleName());start.setEnabled(true);}
+                    catch(RuntimeException e){probe=null;lpc=null;readyLpc.close();ready.shutdownMedia();addLog("WSS thread start failed: "+e.getClass().getSimpleName());start.setEnabled(true);}
                 });
             }catch(Exception e){
                 if(local!=null)local.close();
@@ -113,7 +117,15 @@ public final class MainActivity extends Activity {
             }finally{Arrays.fill(key,'\0');}
         });
     }
+    private void audioAction(boolean answer){
+        PalProbe p=probe;if(p==null){addLog("Start server first");return;}
+        if(checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)!=android.content.pm.PackageManager.PERMISSION_GRANTED){
+            requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO},25);addLog("Grant microphone permission, then tap audio button again");return;
+        }
+        io.execute(()->{try{boolean ok=answer?p.answerAudio():p.dialAudio();if(!ok)addLog(answer?"No incoming audio call to answer":"No registered iPhone or call already active");}catch(Exception e){addLog("Audio action failed: "+e.getClass().getSimpleName());}});
+    }
     private void testPush(boolean call){PalProbe p=probe;if(p==null){addLog("Start PAL + LPC first");return;}io.execute(()->{try{if(!p.sendTest(call))addLog("No authorized LPC device or pending test");}catch(Exception e){addLog("Test send failed: "+e.getClass().getSimpleName());}});}
-    private void stopProbe(){PalProbe old=probe;LpcServer oldLpc=lpc;probe=null;lpc=null;stop.setEnabled(false);if(old!=null)io.execute(()->{try{if(oldLpc!=null)oldLpc.close();old.stop(1000);}catch(Exception ignored){}runOnUiThread(()->{if(!destroyed)start.setEnabled(true);});});}
+    private void stopProbe(){PalProbe old=probe;LpcServer oldLpc=lpc;probe=null;lpc=null;stop.setEnabled(false);if(old!=null)io.execute(()->{try{old.shutdownMedia();if(oldLpc!=null)oldLpc.close();old.stop(1000);}catch(Exception ignored){}runOnUiThread(()->{if(!destroyed)start.setEnabled(true);});});}
+    @Override protected void onStop(){super.onStop();PalProbe p=probe;if(p!=null&&!io.isShutdown())io.execute(()->{try{p.hangupAudio();}catch(Exception ignored){}});}
     @Override protected void onDestroy(){destroyed=true;stopProbe();io.shutdown();super.onDestroy();}
 }

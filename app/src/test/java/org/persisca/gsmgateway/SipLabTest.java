@@ -9,4 +9,7 @@ public class SipLabTest {
  @Test(expected=IllegalArgumentException.class) public void duplicateIdentity(){new SipLab.Request(req("REGISTER","From: <sip:other@test>\r\n",""));}
  @Test(expected=IllegalArgumentException.class) public void badBodyLength(){new SipLab.Request(req("INVITE","","abc").replace("Content-Length: 3","Content-Length: 2"));}
  @Test public void tokenUnique(){SipLab lab=new SipLab(x->{});String a=lab.issue("a"),b=lab.issue("a");assertTrue(a.startsWith("Bearer "));assertNotEquals(a,b);}
+
+ @Test public void sdpBodyLength(){String sdp="v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=fingerprint:sha-256 AA:BB\r\na=ice-ufrag:abc\r\n";SipLab.Request r=new SipLab.Request(req("INVITE","Content-Type: application/sdp\r\n",sdp));assertEquals(sdp,r.body);assertTrue(SipLab.audioSdp(r.body));String ans=SipLab.response(r,200,"OK","",sdp);assertTrue(ans.endsWith(sdp));assertTrue(ans.contains("Content-Length: "+sdp.getBytes(java.nio.charset.StandardCharsets.UTF_8).length+"\r\n"));}
+ @Test public void rejectsUnsupportedMedia(){assertFalse(SipLab.audioSdp("m=audio 9 RTP/AVP 0"));assertFalse(SipLab.audioSdp("m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=fingerprint:sha-256 aa\r\na=ice-ufrag:x\r\nm=video 9 UDP/TLS/RTP/SAVPF 96"));}
 }

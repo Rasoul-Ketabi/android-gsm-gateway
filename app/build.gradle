@@ -2,10 +2,10 @@ plugins { id 'com.android.application' }
 android {
     namespace 'org.persisca.gsmgateway'
     compileSdk 35
-    defaultConfig { applicationId 'org.persisca.gsmgateway'; minSdk 30; targetSdk 35; versionCode 4; versionName '0.3.0-sip-lab' }
+    defaultConfig { applicationId 'org.persisca.gsmgateway'; minSdk 30; targetSdk 35; versionCode 5; versionName '0.4.0-audio-lab' }
     sourceSets { main.java.srcDirs += '../core/src/main/java' }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }
-dependencies { implementation 'org.java-websocket:Java-WebSocket:1.5.7'; implementation 'org.slf4j:slf4j-nop:2.0.16' }
+dependencies { implementation 'org.java-websocket:Java-WebSocket:1.5.7'; implementation 'org.slf4j:slf4j-nop:2.0.16'; implementation 'io.github.webrtc-sdk:android:125.6422.07' }
 
 dependencies { testImplementation 'junit:junit:4.13.2'; testImplementation 'org.json:json:20240303' }

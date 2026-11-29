@@ -1,3 +1,7 @@
+# Android GSM Gateway — 0.4.0 foreground audio lab
+
+See [audio lab instructions](docs/AUDIO-LAB.md). No GSM or SMS yet.
+
 # Android GSM Gateway — 0.3.0 SIP registration lab
 
 [New SIP and stable hostname test instructions](docs/SIP-LAB.md). Existing LPC protocol: [LPC laboratory](docs/LPC-LAB.md). No GSM/audio/SMS yet. Releases: https://github.com/Rasoul-Ketabi/android-gsm-gateway/releases

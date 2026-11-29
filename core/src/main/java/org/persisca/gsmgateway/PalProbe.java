@@ -40,7 +40,7 @@ public final class PalProbe extends WebSocketServer {
         super(bind,2,Collections.singletonList(new Draft_6455(Collections.emptyList(),Arrays.asList(new org.java_websocket.protocols.Protocol("sip"),new org.java_websocket.protocols.Protocol("")),65536)));
         if(!(bind.getAddress() instanceof Inet4Address)||!(bind.getAddress().isSiteLocalAddress()||bind.getAddress().isLoopbackAddress())||!user.matches("[A-Za-z0-9._-]{1,64}")||password.length()<12)throw new IllegalArgumentException("Invalid lab account or LAN address");
         this.user=user;this.password=password.getBytes(StandardCharsets.UTF_8);this.ssid=ssid;this.spki=spki;this.lpc=lpc;this.log=log;this.sip=new SipLab(log);
-        setWebSocketFactory(new DefaultSSLWebSocketServerFactory(tls));setConnectionLostTimeout(30);setMaxPendingConnections(8);
+        setWebSocketFactory(new DefaultSSLWebSocketServerFactory(tls));setConnectionLostTimeout(30);setMaxPendingConnections(16);
     }
     public static Identity identity(InputStream in,char[] pass)throws Exception{
         KeyStore ks=KeyStore.getInstance("PKCS12");ks.load(in,pass);
@@ -72,12 +72,14 @@ public final class PalProbe extends WebSocketServer {
     }
     @Override public void onStart(){log.accept("WSS listener ready");}
     @Override public void onOpen(WebSocket c,ClientHandshake h){
-        if(getConnections().size()>6){c.close(1013,"Busy");return;}
+        if(getConnections().size()>18){log.accept("WSS global connection limit");c.close(1013,"Busy");return;}
         String path=h.getResourceDescriptor().split("\\?",2)[0];
         if("/phone".equals(path)){
+            if(sip.peerCount()>=10){log.accept("SIP transport limit");c.close(1013,"Busy");return;}
             try{Map<String,String> q=query(h.getResourceDescriptor());if(!"sip".equals(c.getProtocol().getProvidedProtocol())||!sip.open(c,q.get("Authorization"),q.get("phoneid")))c.close(1008,"SIP authentication failed");}catch(Exception e){c.close(1008,"Invalid SIP connection");}return;
         }
         if(!"/pbx/ws".equals(path)){c.close(1008,"Unsupported path");return;}
+        if(sessions.size()+challenges.size()>=8){log.accept("PAL transport limit");c.close(1013,"Busy");return;}
         try{
             Map<String,String> q=query(h.getResourceDescriptor());String tenant=q.getOrDefault("tenant","");
             if(!user.equals(q.get("login_user"))||!tenant.matches("[A-Za-z0-9._-]{0,64}")){c.close(1008,"Authentication failed");return;}
@@ -164,8 +166,13 @@ public final class PalProbe extends WebSocketServer {
         catch(UnsupportedOperationException e){try{error(c,id,-32601,"Not implemented by GSM Gateway Lab");}catch(Exception ignored){}}
         catch(Exception e){try{error(c,id,-32602,"Invalid request or parameters");}catch(Exception ignored){}}
     }
+    public void configureMedia(LabMedia.Factory factory){sip.configure(factory,advertisedHost.isEmpty()?getAddress().getAddress().getHostAddress():advertisedHost);}
+    public boolean answerAudio(){return sip.answer();}
+    public boolean dialAudio(){return sip.dial();}
+    public boolean hangupAudio(){return sip.hangup();}
+    public void shutdownMedia(){sip.shutdown();}
     public boolean sendTest(boolean call)throws Exception{return lpc!=null&&lpc.sendTest(call,user,lastTenant,advertisedHost.isEmpty()?getAddress().getAddress().getHostAddress():advertisedHost,getPort());}
     @Override public void onMessage(WebSocket c,java.nio.ByteBuffer b){c.close(1003,"Text only");}
-    @Override public void onClose(WebSocket c,int code,String reason,boolean remote){sip.close(c);sessions.remove(c);challenges.remove(c);log.accept("PAL session closed: "+code);}
+    @Override public void onClose(WebSocket c,int code,String reason,boolean remote){boolean wasSip=sip.has(c);sip.close(c);sessions.remove(c);challenges.remove(c);log.accept((wasSip?"SIP":"PAL/WSS")+" session closed: "+code);}
     @Override public void onError(WebSocket c,Exception e){log.accept("PAL transport error: "+e.getClass().getSimpleName());}
 }

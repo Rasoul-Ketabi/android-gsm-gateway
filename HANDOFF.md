@@ -31,3 +31,7 @@ See docs/LPC-LAB.md for implemented scope, limitations and real-device test proc
 
 ## Current test gate (0.3.0)
 See docs/SIP-LAB.md. User confirmed 0.2.0 offline Local Push. New SIP registration and signaling need physical test; no real calls/audio/SMS. Use prior IP/cert first, DNS hostname only after router setup.
+
+
+## 0.4.0 foreground audio lab
+See docs/AUDIO-LAB.md. Native WebRTC foreground audio, one experimental SIP dialog, manual microphone permission, increased separate WSS limits; device validation pending. No GSM/SMS or locked incoming audio integration.
