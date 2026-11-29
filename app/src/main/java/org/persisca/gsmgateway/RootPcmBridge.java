@@ -13,7 +13,7 @@ import org.webrtc.audio.JavaAudioDeviceModule;
 
 /** Bounded, per-call PCM transport. No socket, file, microphone or speaker fallback. */
 final class RootPcmBridge implements ExternalPcmSink {
-    private final String apk;private final Context context;private final boolean shell;private volatile AdbPcmStream adbStream;private volatile boolean startupFinished;
+    private final String apk;private final boolean exynos;private volatile boolean startupFinished;
     private final Consumer<String> log;
     private final ArrayBlockingQueue<byte[]> down=new ArrayBlockingQueue<>(8),up=new ArrayBlockingQueue<>(8);
     private final byte[] silence=new byte[PcmFrames.BYTES];
@@ -22,16 +22,16 @@ final class RootPcmBridge implements ExternalPcmSink {
     private volatile boolean closed,started,ready;
     private volatile int rxRate,txRate;
     private long nextCapture;
-    RootPcmBridge(Context c,Consumer<String> logger,boolean shell){context=c.getApplicationContext();apk=c.getApplicationInfo().sourceDir;log=logger;this.shell=shell;}
+    RootPcmBridge(Context c,Consumer<String> logger){this(c,logger,false);}
+    RootPcmBridge(Context c,Consumer<String> logger,boolean exynos){apk=c.getApplicationInfo().sourceDir;log=logger;this.exynos=exynos;}
     synchronized void start(){
         if(closed||started)return;started=true;
         Thread t=new Thread(this::run,"gsm-root-pcm");t.setDaemon(true);t.start();
     }
     private void run(){
-        if(shell){runShell();return;}
         Process p=null;
         try{
-            String cmd="PATH=/system/bin:/system/xbin; export PATH; test \"$(id -u)\" = 0 || exit 1; CLASSPATH="+RootProbeRunner.quote(apk)+" exec /system/bin/app_process / org.persisca.gsmgateway.RootPcmWorker";
+            String cmd="PATH=/system/bin:/system/xbin; export PATH; test \"$(id -u)\" = 0 || exit 1; CLASSPATH="+RootProbeRunner.quote(apk)+" exec /system/bin/app_process / org.persisca.gsmgateway."+(exynos?"ExynosPcmWorker":"RootPcmWorker");
             p=new ProcessBuilder("su","-c",cmd).start();process=p;
             if(closed){p.destroy();return;}
             final Process child=p;
@@ -49,22 +49,6 @@ final class RootPcmBridge implements ExternalPcmSink {
             else while(!closed){byte[] frame=new byte[PcmFrames.BYTES];input.readFully(frame);offer(down,frame);}
         }catch(Exception e){if(!closed)log.accept("Root PCM ended: "+e.getClass().getSimpleName());}
         finally{startupFinished=true;ready=false;rxRate=txRate=0;if(p!=null)terminate(p);process=null;down.clear();up.clear();}
-    }
-    private void runShell(){
-        AdbPcmStream s=null;
-        try{
-            s=new AdbPcmStream(LocalAdb.get(context).openPcm(apk),log);adbStream=s;if(closed)return;
-            final AdbPcmStream child=s;
-            Thread timeout=new Thread(()->{try{Thread.sleep(15000);}catch(InterruptedException ignored){}if(!startupFinished&&!closed){log.accept("Shell PCM startup timed out");try{child.close();}catch(Exception ignored){}}},"adb-pcm-timeout");timeout.setDaemon(true);timeout.start();
-            DataInputStream input=new DataInputStream(new BufferedInputStream(s.input()));
-            if(input.readInt()!=0x4750434d||input.readInt()!=1)throw new IOException("PCM header");
-            int rr=input.readInt(),tr=input.readInt();if(!validRate(rr)||!validRate(tr))throw new IOException("PCM rate");
-            rxRate=rr;txRate=tr;startupFinished=true;ready=true;log.accept("Shell PCM negotiated RX="+rr+" TX="+tr+" (0 = unavailable)");
-            if(rr==0&&tr==0)return;
-            Thread writer=new Thread(()->{try{OutputStream out=child.output();while(!closed&&ready){byte[] f=up.poll(100,TimeUnit.MILLISECONDS);if(f!=null&&txRate>0){out.write(f);txFrames.incrementAndGet();}}}catch(Exception e){if(!closed)log.accept("Shell PCM writer ended: "+e.getClass().getSimpleName());}},"adb-pcm-write");writer.setDaemon(true);writer.start();
-            while(!closed){if(rr==0){if(input.read()<0)break;}else{byte[] f=new byte[PcmFrames.BYTES];input.readFully(f);offer(down,f);}}
-        }catch(Exception e){if(!closed)log.accept("Shell PCM ended: "+e.getClass().getSimpleName());}
-        finally{startupFinished=true;ready=false;rxRate=txRate=0;if(s!=null)try{s.close();}catch(Exception ignored){}adbStream=null;down.clear();up.clear();}
     }
     private static boolean validRate(int r){return r==0||r==48000||r==44100||r==32000||r==16000||r==8000;}
     private void writeLoop(Process p){
@@ -93,7 +77,7 @@ final class RootPcmBridge implements ExternalPcmSink {
         byte[] b=samples.getData();
         if(samples.getAudioFormat()==AudioFormat.ENCODING_PCM_16BIT&&samples.getChannelCount()==1&&samples.getSampleRate()==48000&&b.length==PcmFrames.BYTES)offer(up,b);
     }
-    String stats(){return (shell?"Shell":"Root")+" PCM frames from modem +"+rxFrames.getAndSet(0)+" to helper +"+txFrames.getAndSet(0)+" missing +"+missing.getAndSet(0)+" queue drops +"+drops.getAndSet(0)+" native RX="+rxRate+" TX="+txRate;}
-    private static void terminate(Process p){try{p.getOutputStream().close();}catch(Exception ignored){}try{if(!p.waitFor(300,TimeUnit.MILLISECONDS))p.destroy();}catch(Exception ignored){}if(p.isAlive())p.destroyForcibly();}
-    void close(){closed=true;ready=false;down.clear();up.clear();AdbPcmStream a=adbStream;if(a!=null){Thread t=new Thread(()->{try{a.close();}catch(Exception ignored){}},"adb-pcm-close");t.setDaemon(true);t.start();}Process p=process;if(p!=null){Thread t=new Thread(()->terminate(p),"gsm-root-close");t.setDaemon(true);t.start();}}
+    String stats(){return "Root PCM frames from modem +"+rxFrames.getAndSet(0)+" to helper +"+txFrames.getAndSet(0)+" missing +"+missing.getAndSet(0)+" queue drops +"+drops.getAndSet(0)+" native RX="+rxRate+" TX="+txRate;}
+    private static void terminate(Process p){try{p.getOutputStream().close();}catch(Exception ignored){}try{if(!p.waitFor(2500,TimeUnit.MILLISECONDS))p.destroy();}catch(Exception ignored){}try{if(p.isAlive())p.waitFor(1000,TimeUnit.MILLISECONDS);}catch(InterruptedException e){Thread.currentThread().interrupt();}if(p.isAlive())p.destroyForcibly();}
+    void close(){closed=true;ready=false;down.clear();up.clear();Process p=process;if(p!=null){Thread t=new Thread(()->terminate(p),"gsm-root-close");t.setDaemon(true);t.start();}}
 }

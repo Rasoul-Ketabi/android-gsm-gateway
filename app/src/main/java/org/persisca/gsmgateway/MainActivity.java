@@ -30,7 +30,7 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle b) {
         super.onCreate(b); journal=new DiagnosticJournal(getFilesDir(),512*1024);vault=new SettingsVault(this); getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         ScrollView scroll = new ScrollView(this); LinearLayout root = new LinearLayout(this); root.setOrientation(1); root.setPadding(24,48,24,32); scroll.addView(root); setContentView(scroll);
-        TextView title=new TextView(this); title.setText("GSM Gateway Lab / 0.5.3\nPAL + LPC + Root / ADB PCM bridge"); title.setTextSize(22); root.addView(title);
+        TextView title=new TextView(this); title.setText("GSM Gateway Lab / 0.5.4\nPAL + LPC + Exynos AP native bridge"); title.setTextSize(22); root.addView(title);
         ip=field(root,"Private LAN IPv4",vault.prefs.getString("ip",localIp()),InputType.TYPE_CLASS_TEXT); port=field(root,"WSS port",vault.prefs.getString("port","8443"),InputType.TYPE_CLASS_NUMBER);
         hostname=field(root,"Optional stable LAN DNS hostname (see README)",vault.prefs.getString("hostname",""),InputType.TYPE_CLASS_TEXT);
         ssid=field(root,"Exact iPhone Wi-Fi SSID (case sensitive)",vault.prefs.getString("ssid",""),InputType.TYPE_CLASS_TEXT);
@@ -70,10 +70,7 @@ public final class MainActivity extends Activity {
         });
         gsmPilot=new CheckBox(this);gsmPilot.setText("Enable cellular pilot (paired iPhone may place chargeable ordinary calls)");root.addView(gsmPilot);
         TextView gsmAudioLabel=new TextView(this);gsmAudioLabel.setText("Cellular audio backend (select before Start)");root.addView(gsmAudioLabel);
-        gsmAudio=new Spinner(this);gsmAudio.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"Control only — handset audio","Magisk Root — experimental digital PCM","Wireless debugging — Shell PCM"}));root.addView(gsmAudio);
-        Button pairAdb=new Button(this);pairAdb.setText("PAIR WIRELESS DEBUGGING");root.addView(pairAdb);pairAdb.setOnClickListener(v->{if(probe!=null||starting){addLog("Stop gateway first");return;}if(android.os.Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},43);addLog("Allow notifications and tap Pair again");return;}GatewayAdbPairing.prompt(this,"Open Wireless debugging > Pair device with pairing code. Enter code in this notification without closing Settings.");try{startActivity(new Intent("android.settings.WIRELESS_DEBUGGING_SETTINGS"));}catch(Exception e){startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));}});
-        Button checkAdb=new Button(this);checkAdb.setText("CHECK ADB / SHELL UID");root.addView(checkAdb);checkAdb.setOnClickListener(v->{if(probe!=null||starting){addLog("Stop gateway first");return;}io.execute(()->{try{addLog(LocalAdb.get(this).checkShell()?"ADB Shell UID 2000 verified":"ADB Shell not verified");}catch(Exception e){addLog("ADB check failed: "+e.getClass().getSimpleName());}});});
-        Button disconnectAdb=new Button(this);disconnectAdb.setText("DISCONNECT ADB");root.addView(disconnectAdb);disconnectAdb.setOnClickListener(v->{if(probe!=null||starting){addLog("Stop gateway first");return;}LocalAdb.disconnectLocal();addLog("ADB disconnected; revoke paired device in Android Settings to forget authorization");});
+        gsmAudio=new Spinner(this);gsmAudio.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"Control only — handset audio","Magisk Root — experimental digital PCM","Magisk Root — Exynos AP (J7 Core)"}));root.addView(gsmAudio);
         Button localDialer=new Button(this);localDialer.setText("OPEN LOCAL CELLULAR DIALER");root.addView(localDialer);localDialer.setOnClickListener(v->startActivity(new Intent(this,GatewayDialerActivity.class)));
         start=new Button(this);start.setText("Start PAL + LPC");root.addView(start);start.setOnClickListener(v->startProbe());
         stop=new Button(this);stop.setText("Stop");stop.setEnabled(false);root.addView(stop);stop.setOnClickListener(v->stopProbe());
@@ -86,11 +83,11 @@ public final class MainActivity extends Activity {
         Button export=new Button(this);export.setText("EXPORT DIAGNOSTIC LOG (.TXT)");root.addView(export);export.setOnClickListener(v->chooseLogDestination());
         Button clear=new Button(this);clear.setText("CLEAR DIAGNOSTIC HISTORY");root.addView(clear);clear.setOnClickListener(v->new android.app.AlertDialog.Builder(this).setMessage("Delete private diagnostic history? Previously exported files are not deleted.").setNegativeButton("Cancel",null).setPositiveButton("Clear",(d,w)->{try{journal.clear();lines.clear();logs.setText("");addLog("Diagnostic history cleared");}catch(java.io.IOException e){addLog("Could not clear diagnostic history");}}).show());
         logs=new TextView(this);logs.setTextIsSelectable(true);root.addView(logs);
-        addLog("App session started: version 0.5.3; Android SDK "+android.os.Build.VERSION.SDK_INT+"; ABI "+android.os.Build.SUPPORTED_ABIS[0]);
+        addLog("App session started: version 0.5.4; Android SDK "+android.os.Build.VERSION.SDK_INT+"; ABI "+android.os.Build.SUPPORTED_ABIS[0]);
         reportPreviousExit();
         if(p12==null&&!savedUri.isEmpty())addLog("Saved certificate access unavailable: select the file again");
         if(!vault.prefs.contains("accountPassword"))saveSettings(false);
-        addLog("Keep gateway running. Extension 1000 = audio lab. Optional cellular pilot: select control-only, Magisk PCM or ADB Shell PCM. No SMS.");
+        addLog("Keep gateway running. Extension 1000 = audio lab. Optional cellular pilot: control-only, standard Root PCM or J7 Core Exynos AP. No SMS.");
     }
     private String secret(String name,String fallback){try{return vault.get(name,fallback);}catch(Exception e){android.util.Log.w("GsmGateway","Settings vault unavailable: "+e.getClass().getSimpleName());return "";}}
     private void saveSettings(boolean announce){
@@ -138,7 +135,7 @@ public final class MainActivity extends Activity {
     @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==EXPORT_LOG){if(result==RESULT_OK&&data!=null&&data.getData()!=null)writeDiagnosticLog(data.getData());return;}if(request==10 && result==RESULT_OK && data!=null){p12=data.getData();if(p12==null)return;try{getContentResolver().takePersistableUriPermission(p12,Intent.FLAG_GRANT_READ_URI_PERMISSION);}catch(SecurityException e){addLog("File provider does not allow persistent access; reselect after restart");}cert.setText("TLS identity selected");saveSettings(false);}}
     private void chooseLogDestination(){
         Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("text/plain");
-        i.putExtra(Intent.EXTRA_TITLE,"GSM-Gateway-0.5.3-"+new java.text.SimpleDateFormat("yyyyMMdd-HHmmss",Locale.ROOT).format(new Date())+".txt");
+        i.putExtra(Intent.EXTRA_TITLE,"GSM-Gateway-0.5.4-"+new java.text.SimpleDateFormat("yyyyMMdd-HHmmss",Locale.ROOT).format(new Date())+".txt");
         try{startActivityForResult(i,EXPORT_LOG);}catch(android.content.ActivityNotFoundException e){addLog("No document picker installed; use Copy Diagnostic Log");}
     }
     private void writeDiagnosticLog(Uri uri){
@@ -170,7 +167,8 @@ public final class MainActivity extends Activity {
     private void startProbe(){
         if(rootTesting||starting||probe!=null)return;if(p12==null){addLog("Select a TLS identity first");return;}
         String host=ip.getText().toString().trim(), ps=port.getText().toString(), u=user.getText().toString(),pw=pass.getText().toString();char[] key=p12pass.getText().toString().toCharArray(); Uri uri=p12; String wifi=ssid.getText().toString().trim(); String lp=lpcPort.getText().toString(); String dns=hostname.getText().toString().trim().toLowerCase(Locale.ROOT);
-        final boolean gsmEnabled=gsmPilot.isChecked();final boolean rootAudio=gsmEnabled&&gsmAudio.getSelectedItemPosition()==1;final boolean shellAudio=gsmEnabled&&gsmAudio.getSelectedItemPosition()==2;
+        final boolean gsmEnabled=gsmPilot.isChecked();final boolean exynosAudio=gsmEnabled&&gsmAudio.getSelectedItemPosition()==2;final boolean rootAudio=gsmEnabled&&gsmAudio.getSelectedItemPosition()!=0;
+        if(exynosAudio&&(!android.os.Build.DEVICE.equalsIgnoreCase("j7velte")||android.os.Build.VERSION.SDK_INT>32)){addLog("Exynos AP requires j7velte on Android 11–12");return;}
         if(gsmEnabled&&(!CellularController.roleHeld(this)||checkSelfPermission(android.Manifest.permission.CALL_PHONE)!=android.content.pm.PackageManager.PERMISSION_GRANTED||checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE)!=android.content.pm.PackageManager.PERMISSION_GRANTED)){addLog("Cellular pilot requires default phone role and cellular permissions");return;}
         final int inputSource=new int[]{android.media.MediaRecorder.AudioSource.MIC,android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION,android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION}[audioSource.getSelectedItemPosition()];
         final int inputRate=new int[]{0,48000,44100,32000,16000,8000}[audioRate.getSelectedItemPosition()];
@@ -207,11 +205,11 @@ public final class MainActivity extends Activity {
                 ready.setAdvertisedHost(dns);
                 stage="SIP grant identity";byte[] grantKey=vault.sipSecret();try{ready.configureGrantKey(grantKey);}finally{Arrays.fill(grantKey,(byte)0);}
                 ready.configureMedia(()->new RtcLab(getApplicationContext(),this::addLog,inputSource,inputRate));
-                if(gsmEnabled)ready.configureGsm(cellular,()->new RtcLab(getApplicationContext(),this::addLog,inputSource,inputRate,true,rootAudio,shellAudio));
+                if(gsmEnabled)ready.configureGsm(cellular,()->new RtcLab(getApplicationContext(),this::addLog,inputSource,inputRate,true,rootAudio,exynosAudio));
                 addLog("Binding private IPv4 "+a.getHostAddress()+":"+p);
                 runOnUiThread(()->{
                     starting=false;if(destroyed){readyLpc.close();ready.shutdownMedia();return;}
-                    try{lpc=readyLpc;probe=ready;readyLpc.start();ready.start();if(gsmEnabled){cellular.enable(ready);addLog(shellAudio?"ADB Shell PCM selected; no acoustic fallback":rootAudio?"Magisk digital PCM selected; no acoustic fallback":"Control only selected; no digital PCM");}stop.setEnabled(true);gsmPilot.setEnabled(false);gsmAudio.setEnabled(false);}
+                    try{lpc=readyLpc;probe=ready;readyLpc.start();ready.start();if(gsmEnabled){cellular.enable(ready);addLog(exynosAudio?"Exynos AP selected: temporary mixer transaction; stop call if feedback/distortion":rootAudio?"Magisk digital PCM selected; no acoustic fallback":"Control only selected; no digital PCM");}stop.setEnabled(true);gsmPilot.setEnabled(false);gsmAudio.setEnabled(false);}
                     catch(RuntimeException e){probe=null;lpc=null;readyLpc.close();ready.shutdownMedia();addLog("WSS thread start failed: "+e.getClass().getSimpleName());start.setEnabled(true);}
                 });
             }catch(Exception e){

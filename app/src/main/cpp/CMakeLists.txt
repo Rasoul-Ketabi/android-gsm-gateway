@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(gateway_exynos C)
+add_library(gateway_exynos SHARED exynos_probe.c)
+target_compile_options(gateway_exynos PRIVATE -Wall -Wextra -Werror -fvisibility=hidden)
+target_link_libraries(gateway_exynos dl)

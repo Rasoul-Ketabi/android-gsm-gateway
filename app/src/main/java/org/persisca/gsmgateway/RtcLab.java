@@ -72,7 +72,7 @@ final class RtcLab implements LabMedia {
     RtcLab(Context c,Consumer<String> logger,int input,int rate){this(c,logger,input,rate,false);}
     RtcLab(Context c,Consumer<String> logger,int input,int rate,boolean control){this(c,logger,input,rate,control,false);}
     RtcLab(Context c,Consumer<String> logger,int input,int rate,boolean control,boolean root){this(c,logger,input,rate,control,root,false);}
-    RtcLab(Context c,Consumer<String> logger,int input,int rate,boolean control,boolean root,boolean shell){context=c.getApplicationContext();log=logger;trace=new CrashTrace(context);inputSource=input;forcedRate=rate;controlOnly=control;rootMode=control&&(root||shell);rootPcm=rootMode?new RootPcmBridge(context,log,shell):null;}
+    RtcLab(Context c,Consumer<String> logger,int input,int rate,boolean control,boolean root,boolean exynos){context=c.getApplicationContext();log=logger;trace=new CrashTrace(context);inputSource=input;forcedRate=rate;controlOnly=control;rootMode=control&&root;rootPcm=rootMode?new RootPcmBridge(context,log,exynos):null;}
     @Override public void cellularActive(){if(rootPcm!=null&&!closed)rootPcm.start();}
     private void configureRoute(){
         if(closed)throw new IllegalStateException();
@@ -82,7 +82,7 @@ final class RtcLab implements LabMedia {
     }
     private void probeThen(boolean offerer,Result cb,Runnable next){
         main.post(()->{try{
-            if(controlOnly){log.accept(rootMode?"GSM privileged PCM selected; waiting for active cellular call":"GSM control-only: microphone and playout disabled");startWithProfile(offerer,cb,next,null);return;}
+            if(controlOnly){log.accept(rootMode?"GSM Root PCM selected; waiting for active cellular call":"GSM control-only: microphone and playout disabled");startWithProfile(offerer,cb,next,null);return;}
             configureRoute();step("probe compatible input rate");
             inputWorker.execute(()->{try{
                 AudioInputProbe.Choice choice=AudioInputProbe.choose(inputSource,forcedRate,log);

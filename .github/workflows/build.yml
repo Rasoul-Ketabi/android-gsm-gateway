@@ -24,6 +24,13 @@ jobs:
           MANAGER=$(find "$SDK/cmdline-tools" -type f -path '*/bin/sdkmanager' | sort -V | tail -n 1)
           test -x "$MANAGER"
           "$MANAGER" --sdk_root="$SDK" 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Install pinned native toolchain if missing
+        shell: bash
+        run: |
+          SDK="$ANDROID_HOME"
+          if [[ -d "$SDK/ndk/27.2.12479018" && -x "$SDK/cmake/3.22.1/bin/cmake" ]]; then exit 0; fi
+          MANAGER=$(find "$SDK/cmdline-tools" -type f -path '*/bin/sdkmanager' | sort -V | tail -n 1)
+          "$MANAGER" --sdk_root="$SDK" 'ndk;27.2.12479018' 'cmake;3.22.1'
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
@@ -38,6 +45,9 @@ jobs:
                   path=f'lib/{abi}/libjingle_peerconnection_so.so'
                   assert path in z.namelist(), f'Missing {path}'
                   print(path, z.getinfo(path).file_size)
+                  native=f'lib/{abi}/libgateway_exynos.so'
+                  assert native in z.namelist(), f'Missing {native}'
+                  print(native, z.getinfo(native).file_size)
           PY
       - uses: actions/upload-artifact@v4
         with:
@@ -81,4 +91,4 @@ jobs:
           cp FULL-CONTEXT.md HANDOFF.md CHANGELOG.md dist/
           printf 'version=%s\ncommit=%s\nrun=%s\n' "$VERSION" "$GITHUB_SHA" "$GITHUB_RUN_ID" > dist/BUILD-INFO.txt
           (cd dist && sha256sum ./*.apk ./*.zip ./*.md ./BUILD-INFO.txt > SHA256SUMS.txt)
-          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Android GSM Gateway $VERSION" --prerelease --notes "PAL + LPC + WebRTC foreground audio lab. No GSM calls or SMS. Actual audio and LPC regression require real-device validation. Android runtime compatibility is not verified by CI. See FULL-CONTEXT.md and HANDOFF.md. Debug signing may differ between builds."
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Android GSM Gateway $VERSION" --prerelease --notes "Experimental cellular control and Exynos AP PCM. Actual audio and LPC regression require real-device validation. No SMS. Android runtime compatibility is not verified by CI. See FULL-CONTEXT.md and HANDOFF.md. Debug signing may differ between builds."
