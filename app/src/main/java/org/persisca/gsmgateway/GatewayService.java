@@ -90,7 +90,7 @@ public final class GatewayService extends Service {
             mainSync(()->{if(!ending&&cfg.cellular)cellular.enable(active);});
             if(cfg.host.endsWith(".local")){
                 try{
-                    WifiManager wifi=getApplicationContext().getSystemService(WIFI_SERVICE);
+                    WifiManager wifi=getApplicationContext().getSystemService(WifiManager.class);
                     if(wifi!=null){multicast=wifi.createMulticastLock("gsmgateway-mdns");multicast.setReferenceCounted(false);multicast.acquire();}
                     String label=cfg.host.substring(0,cfg.host.length()-6);
                     mdns=JmDNS.create(a,label);
