@@ -30,3 +30,6 @@ Diagnostic only. Not hardened for public networks. Never expose the port to the 
 
 ## 0.1.1 diagnostic fix
 Removed the redundant Android network-interface lookup before binding to the exact private IPv4; the kernel still validates address ownership. Added stage-specific sanitized startup errors. Keep the same test certificates if still valid and the LAN IP is unchanged. Android runtime retest pending.
+
+## Downloads and handoff
+Versioned diagnostic APK and full source ZIP: https://github.com/Rasoul-Ketabi/android-gsm-gateway/releases . The publish job runs after a successful main build. Check the actual release before downloading. Read [FULL-CONTEXT.md](FULL-CONTEXT.md), [HANDOFF.md](HANDOFF.md), [CHANGELOG.md](CHANGELOG.md). Each release carries these files and checksums. Debug signing may change between CI jobs; uninstall the old diagnostic app if Android rejects the update.

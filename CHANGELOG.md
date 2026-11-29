@@ -1,0 +1,12 @@
+# Changelog
+
+## 0.1.1-probe — 2026-11-29
+- Fix: remove redundant NetworkInterface lookup before private IP bind; retain private IP validation.
+- Add stage-specific sanitized startup errors and bind failure hint.
+- Build verified at run 46289412883. Device retest pending; original IllegalArgumentException root cause unconfirmed.
+- Packaging-only follow-up: publish versioned APK/source/docs/checksums via Actions on main; preserve old releases; add FULL-CONTEXT and HANDOFF. First publishing run not verified at authoring.
+
+## 0.1.0-probe
+- Independent Android Java TLS WSS PAL diagnostic, test credentials, certificate selection, log UI.
+- Six historical host JVM checks passed; Android APK built in run 46288281008 and installed/opened by user. WSS startup failed on device.
+- Not a SIP server or GSM/SMS/Local Push implementation.

@@ -1,0 +1,49 @@
+# Android GSM Gateway — FULL CONTEXT
+Snapshot: 2026-11-29 | app 0.1.1-probe (versionCode 2)
+Repository: https://github.com/Rasoul-Ketabi/android-gsm-gateway
+Branch: main | visibility: public
+Verified application baseline: 23f489bdbacc8fd3d5af3a4f7c08ff7232a9c74b
+Verified APK CI: https://github.com/Rasoul-Ketabi/android-gsm-gateway/actions/runs/46289412883
+Artifact ID 15321770350; ZIP digest sha256:078d571be45cc2dfa85dbc4d380002d80e1c5824c152ea0da59edd2bf4ff35a9
+Release commit and APK checksum: use BUILD-INFO.txt and SHA256SUMS.txt attached to the release. Do not equate baseline commit with later documentation/packaging commits.
+
+## 1. هدف و الزامات ثابت
+- پروژه مستقل از Tether و iTell. هیچ تغییری در ریپوهای قبلی نده.
+- سرور SIP داخل Android، تماس ورودی/خروجی و SMS دوطرفه سیم‌کارت کاربر روی iPhone.
+- Offline-first روی Wi-Fi یا hotspot؛ بدون Bluetooth، بدون VPS الزامی، بدون سرویس ابری زمان اجرا یا اشتراک تجاری. اینترنت برای نصب/فعال‌سازی اولیه قابل قبول است. ارتباط راه دور فقط اختیاری و فاز بعد.
+- کلاینت هدف: Brekeke Phone موجود در App Store، بدون تغییر یا سایدلود، بدون Apple Developer شخصی. امکان عملی هنوز اثبات نشده؛ نباید دور زدن لایسنس یا تقلید مجوز تجاری انجام شود.
+- Android settings UI for all local accounts, security and diagnostics; no embedded web admin panel.
+- Android 11 (API 30) به بالا؛ هدف ARM32/ARM64. گوشی تست گزارش‌شده Samsung Galaxy J7 Core, Exynos 7870, custom ROM, Magisk root. این اطلاعات محیط تست است، نه اثبات سازگاری صوت.
+- امنیت از ابتدا: TLS، حساب محلی، محدودیت دسترسی، عدم ذخیره رمز/توکن/کلید در لاگ یا گیت، bind به IP خصوصی مشخص؛ آزمایش فقط شبکه ایزوله. هیچ کلید خصوصی یا گواهی CA آزمایشی در ریپو/Release منتشر نشود.
+
+## 2. دلیل انتخاب Brekeke
+- Client repo: https://github.com/brekekesoftware/brekekephone ; MIT client license, reviewed source baseline 196e1788d2aac41b6e4ea1eaf95103d5e2cffbde. Mapping to installed App Store binary unverified.
+- App Store: https://apps.apple.com/app/brekeke-phone/id1233825750
+- Local Push Connectivity (NEAppPushProvider) exists in source; unlike APNs/RFC8599, potentially works offline on matching Wi-Fi SSID. Vendor PBX push licensing is separate; independent compatible implementation is a feasibility study, not verified support or license exemption.
+- Standard SIP fallback candidates SipPulse/Linphone: foreground call and messaging potential; offline locked-screen incoming call not verified. GROSC messaging and independent server unconfirmed. Keep standard SIP core independent of Brekeke.
+- Important source paths: src/api/pbx.ts, src/brekekejs/pal.js, src/brekekejs/jsonrpc.js, src/stores/AuthSIP.ts, src/api/syncPnToken.ts, src/api/sip.ts, src/api/uc.ts; ios/BrekekeLPCExtension/BrekekeLPCExtension.swift; ios/BrekekePhone/BrekekeLPCManager.swift; ios/BrekekeLPC/Networking/{BaseChannel,LengthPrefixedFramer,ConnectionOptions}.swift; ios/BrekekeLPC/Models/{KeyCoder,User,TextMessage}.swift.
+- PAL WSS /pbx/ws JSON-RPC 2.0. Client source supports URL credentials over TLS and a nonce challenge; pal.js computes MD5(username:nonce:MD5(password)) for legacy compatibility; do not adopt MD5 for storage or general authentication. Client sends string RPC IDs; getConfig uses getProductInfo; createSIPAccessToken calls createAuthHeader. notify_serverstatus(active) is important for state. Need verify sequence, implement only genuine local auth and supported methods, correlate request IDs; don't fake successful product/license status.
+- SIP side: WSS /phone + WebRTC; plain PJSIP registrar alone insufficient for this client. UC chat is proprietary protocol, not direct SIP MESSAGE; mapping to SMS requires adapter and test.
+- LPC: TCP/TLS with certificate SPKI SHA-256 pin; length prefix UInt32 native endian (little endian on iPhone); message types 0 Invite, 1 User, 2 CallAction, 3 TextMessage, 4 Heartbeat, 5 Directory. SSID matching and token registration depend on PAL config. Call notification contains x_pn-id and callkeepUuid; message local notification uses body. Exact framing/registration and offline behavior must be validated. APNs/VoIP token may be needed on initial registration or later; offline restart unverified.
+
+## 3. Current implementation
+- Java-only Android application org.persisca.gsmgateway; minSdk30 target/compile35; Gradle 8.9, AGP 8.7.3, JDK17, Java-WebSocket 1.5.7, slf4j-nop 2.0.16.
+- MainActivity.java: manual private LAN IPv4, port, account, random password, PKCS#12 picker; starts/stops WSS probe while app remains open. No foreground service yet. No phone/SMS permissions.
+- PalProbe.java: TLS WSS /pbx/ws; URL credential verification, minimum password length 12, 64 KiB draft frame limit, simple connection limits, diagnostic-only RPC error. Missing password reports nonce not implemented. NOT a working SIP server or full PAL implementation. No calls, SMS, LPC or WebRTC.
+- 0.1.1 removes redundant NetworkInterface.getByInetAddress check (Android may filter enumeration); binds to exact private address, kernel validates it. Stage-specific sanitized errors for IP/port/account/certificate/WSS initialization. BindException hint. This is a plausible fix, not proven root cause.
+- Certificate script tools/create-test-cert.sh; generate own short-lived CA and IP SAN server certificate on trusted PC. Android gets server.p12, iOS gets only lab-ca.cer. Enable trust only for lab then remove. No keys in repository. Prior test identity was generated outside phone for 192.168.2.104; do not reuse disclosed credentials or distributed keys for production. Generate afresh if IP changes or expires. Prefer on-device generation later.
+
+## 4. Evidence / test history
+- 0.1.0 host JVM 6/6 as recorded in TEST-RESULTS.txt (correct credentials diagnostic only, duplicate/missing/wrong password, untrusted certificate, wrong route). These are not iOS or Android runtime tests. Prior tests do not establish that 0.1.1 passed host tests.
+- CI setup failed twice initially due obsolete SDK tools package then sdkmanager PATH; fixed with existing runner SDK/directory discovery.
+- 0.1.0 Android build success run 46288281008. User installed and opened app on device; screenshot confirmed private IPv4 192.168.2.104, port 8443, extension 1001. Start WSS Probe raised IllegalArgumentException. Exact stage was not logged in 0.1.0.
+- 0.1.1 commit 23f489bdbacc8fd3d5af3a4f7c08ff7232a9c74b: Android build success run 46289412883; Artifact 15321770350. Runtime retest pending. No successful PAL connection or offline notification yet. No hardware audio tests in this independent project.
+- Debug APK signatures can differ across CI runner jobs. If update fails due signature mismatch, uninstall old diagnostic app and install new (test settings may be lost); do not apply this to unrelated apps. Production signing needs stable private keystore in secrets, not public repo.
+- Previous Tether project separate: user reported two-way audio with BLE instability. Prior review identified Android helper CallAudio.kt, HelperBridge.kt (authenticated localhost TCP) and separate BLE transport; Exynos legacy paths uncertain. Do not claim reuse works until Bluetooth-off cellular call test.
+
+## 5. Roadmap / acceptance gates
+00 foundation and CI: implemented. 01 PAL transport: probe implemented; device startup fix pending. 02 full PAL compatibility: verify real connection, implement auth/notifications/config stepwise. 03 LPC: verify registration, SSID, pin and locked screen with Internet off. Test 30+ minutes idle, restart, network switch; no APNs dependence during test. 04 embedded standard SIP registrar and WebRTC bridge. 05 bidirectional lab voice. 06 UC/SMS mapping and offline messaging. 07 audio backend abstraction and Tether legacy reuse subject to license review. 08 Audio Compatibility Engine: capture and injection independently validated per ROM/vendor fingerprint; candidate Android interception, Qualcomm, Tensor, Exynos, MediaTek; no unsafe mixer writes; loopback not evidence of real call. 09 GSM call control and SMS actual SIM; root only if needed. 10 native Android settings/UI. 11 lifecycle, reliability, security, ARM32/64 real device tests. 12 release.
+Stop/reassess Brekeke if unmodified App Store client cannot connect offline without commercial service; preserve standard SIP architecture. No success claims without actual test.
+
+## 6. Mandatory delivery policy (user requirement)
+At every development stage update FULL-CONTEXT.md and HANDOFF.md plus CHANGELOG.md. Build and verify actual APK, publish versioned GitHub prerelease/release with APK, source ZIP, both MDs, changelog, build commit/run metadata and checksums. Keep previous versions; no overwriting tags or silently deleting releases. Provide direct download URLs after verifying availability; if release fails provide verified Actions artifact and report blocker. Increment versionName and versionCode for new app builds; avoid embedding secrets. Keep docs accurate even if tests fail; distinguish compile, JVM tests and device tests. Do not repeatedly rerun failed builds without investigating logs. Release automation itself pending first execution at time this snapshot is authored.

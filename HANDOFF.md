@@ -1,0 +1,25 @@
+# HANDOFF — Android GSM Gateway
+2026-11-29 | 0.1.1-probe | latest verified application baseline 23f489bdbacc8fd3d5af3a4f7c08ff7232a9c74b
+Repo: https://github.com/Rasoul-Ketabi/android-gsm-gateway (main, public)
+Read FULL-CONTEXT.md, README.md, CHANGELOG.md and current source first. If opened in a new chat, use repo tools to read latest HEAD, release assets, CI runs and docs, rather than trusting stale chat memory. BUILD-INFO.txt identifies exact released commit.
+
+## دستور ادامه در چت جدید
+«ادامه پروژه Android GSM Gateway از آخرین نسخه منتشرشده در ریپوی بالا. FULL-CONTEXT.md و HANDOFF.md را بخوان، آخرین Commit/Release/Actions را چک کن و از مرحله بعد مشخص‌شده ادامه بده. هر مرحله APK + SOURCE ZIP + FULL-CONTEXT.md + HANDOFF.md + CHANGELOG.md + SHA256SUMS.txt تحویل بده. مشکلات بیلد را از روی لاگ ریشه‌یابی کن، نتایج واقعی را گزارش کن و پروژه‌های Tether و iTell را تغییر نده.»
+
+## Where we stopped
+User installed 0.1.0; device showed 192.168.2.104:8443, extension 1001. Start WSS Probe returned IllegalArgumentException. 0.1.1 removes redundant network-interface check, logs stage and bind failures, and builds successfully (run 46289412883; artifact 15321770350). Not yet retested on device. Do not claim fix verified. Latest release workflow/docs may be in a subsequent packaging-only commit; verify its status before linking release assets.
+
+## Next action: test 0.1.1
+1. Download verified APK from Releases (or Actions artifact fallback). If update rejected because of debug signature mismatch, uninstall ONLY old GSM Gateway Lab test app, then install. Reenter test data.
+2. Connect Android + iPhone to same isolated Wi-Fi; check current Android private IPv4. Generate new certificate on trusted PC with tools/create-test-cert.sh if prior one expired/IP changed/keys exposed. Select server.p12 on Android, enter its file password separately from account password (12+ chars). Keep app open, tap START WSS PROBE.
+3. Expected: TLS identity loaded successfully; Binding private IPv4 ...; WSS listener ready. If error, send exact stage and class, not passwords or certificate keys. If bind failure verify IP and try unused port; if certificate failure check file/password and Android PKCS12 compatibility. Do not remove private bind or TLS validation.
+4. Only after listener ready, configure unmodified Brekeke with IP/port and extension/password; install only locally generated test CA on iPhone and enable full trust temporarily. Expected current result: WSS connected, credentials verified OR explicit nonce-not-implemented; full PAL login still fails. Record iOS version and sanitized Android/iOS logs. Remove trust afterward.
+5. Next code phase: source-backed PAL JSON-RPC compatibility (proper ID correlation, challenge if needed, authenticated server-status notification and config shape). Test with host client fixtures and real iPhone; implement LPC only after PAL. No fabricated product/license response. Need genuine independent local service.
+6. LPC acceptance: same SSID, Internet and cellular data disabled on iPhone; locked >30 minutes; receive test call and message, reboot/reconnect. If it requires commercial or ongoing Internet, reassess client.
+7. Only then proceed SIP/WebRTC, UC/SMS and cellular audio integration as detailed in FULL-CONTEXT.
+
+## Delivery rules
+- For every stage update both MDs and CHANGELOG; note tested vs untested and exact predecessor. Increment app version on changed APK.
+- Release pipeline packages APK and source ZIP plus docs, checksum and BUILD-INFO. Verify release exists before claiming published. If CI not completed, use prior valid version and report status. Preserve existing releases.
+- No secrets, real SMS contents, phone numbers, private CA/server keys, or passwords in public repo/logs. Debug signing is not stable unless separately configured with protected signing secret.
+- Constraints: no required Internet after initial setup, no paid vendor licenses, no Bluetooth, no required VPS, no custom iOS distribution; Android settings not web admin; Android 11 ARM32/64. Do not treat these as already achieved.
