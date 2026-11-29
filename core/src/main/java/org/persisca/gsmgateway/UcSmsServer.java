@@ -1,0 +1,100 @@
+package org.persisca.gsmgateway;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
+import java.security.*;
+import java.util.*;
+import java.util.function.Consumer;
+import org.java_websocket.WebSocket;
+import org.json.*;
+
+/** Minimal UC JSON-RPC endpoint, verified against Brekeke ucclient.js. */
+final class UcSmsServer {
+    private static final long NONCE_MS=30000;
+    private static final class Challenge{final String nonce;final long until;Challenge(String n,long t){nonce=n;until=t;}}
+    private final String user;private final byte[] password;private final SmsChat chat;private final Consumer<String> log;
+    private final Map<String,Challenge> nonces=new HashMap<>();
+    private final Map<WebSocket,String> sessions=new HashMap<>();
+    private final Set<WebSocket> paths=new HashSet<>();
+    private final Set<WebSocket> ready=new HashSet<>();
+    private final SecureRandom rng=new SecureRandom();
+    UcSmsServer(String u,byte[] p,SmsChat c,Consumer<String> logger){user=u;password=p.clone();chat=c;log=logger;}
+    synchronized boolean has(WebSocket c){return paths.contains(c);}
+    synchronized boolean connected(){return !ready.isEmpty();}
+    private static String md5(byte[] b)throws Exception{StringBuilder out=new StringBuilder();for(byte v:MessageDigest.getInstance("MD5").digest(b))out.append(String.format(Locale.ROOT,"%02x",v&255));return out.toString();}
+    private static JSONObject obj(Object... p)throws JSONException{JSONObject o=new JSONObject();for(int i=0;i<p.length;i+=2)o.put((String)p[i],p[i+1]);return o;}
+    private static void notify(WebSocket c,String method,JSONObject p)throws JSONException{if(c.isOpen())c.send(obj("jsonrpc","2.0","method",method,"params",p).toString());}
+    private static void reply(WebSocket c,Object id,Object result)throws JSONException{if(id!=null&&id!=JSONObject.NULL&&c.isOpen())c.send(obj("jsonrpc","2.0","id",id,"result",result).toString());}
+    private static void error(WebSocket c,Object id,int code,String reason){try{if(id!=null&&id!=JSONObject.NULL&&c.isOpen())c.send(obj("jsonrpc","2.0","id",id,"error",obj("code",code,"message",reason)).toString());}catch(Exception ignored){}}
+    private static Map<String,String> query(String target)throws Exception{
+        if(target.length()>2048)throw new IllegalArgumentException();Map<String,String> q=new HashMap<>();int i=target.indexOf('?');if(i<0)return q;
+        for(String v:target.substring(i+1).split("&")){String[] a=v.split("=",2);if(a.length!=2)continue;String k=URLDecoder.decode(a[0],"UTF-8");if(Arrays.asList("tenant","user","password").contains(k)&&q.put(k,URLDecoder.decode(a[1],"UTF-8"))!=null)throw new IllegalArgumentException();}
+        return q;
+    }
+    synchronized void open(WebSocket c,String target){
+        paths.add(c);
+        try{
+            if(paths.size()>4){c.close(1013,"Busy");return;}
+            Map<String,String> q=query(target);String t=q.getOrDefault("tenant","");String p=q.get("password");
+            if(!user.equals(q.get("user"))||!t.matches("[A-Za-z0-9._-]{0,64}")){c.close(1008,"UC authentication failed");return;}
+            long now=System.currentTimeMillis();nonces.entrySet().removeIf(x->x.getValue().until<now);
+            if(p==null||p.isEmpty()){
+                if(nonces.size()>=8&&!nonces.containsKey(t)){c.close(1013,"Busy");return;}
+                byte[] n=new byte[24];rng.nextBytes(n);String nonce=Base64.getUrlEncoder().withoutPadding().encodeToString(n);
+                nonces.put(t,new Challenge(nonce,now+NONCE_MS));
+                notify(c,"ActionStatus",obj("result",false,"nonce",nonce,"tenant",t,"code",1,"tstamp",now));return;
+            }
+            Challenge ch=nonces.remove(t);String expected=ch==null?"":md5((user+":"+ch.nonce+":"+md5(password)).getBytes(StandardCharsets.UTF_8));
+            if(ch==null||ch.until<now||!MessageDigest.isEqual(expected.getBytes(StandardCharsets.UTF_8),p.getBytes(StandardCharsets.UTF_8))||!chat.bindOwner(t)){c.close(1008,"UC authentication failed");return;}
+            for(WebSocket old:new ArrayList<>(sessions.keySet()))if(old!=c)old.close(1001,"Reconnected");
+            sessions.put(c,t);notify(c,"ActionStatus",obj("result",true,"type",3,"tstamp",now,"properties",obj("chat_session_id",1,"dlk","","buddy_mode",1,"optional_config",obj("buddy_max",10)),"sii",obj()));
+            log.accept("UC SMS account authenticated");
+        }catch(Exception e){c.close(1008,"UC authentication failed");}
+    }
+    private JSONObject buddy(String t)throws JSONException{return obj("tenant",t,"user_id",SmsProtocol.BUDDY,"name",SmsProtocol.NAME,"group","","status",1,"display","","block_settings",obj());}
+    private JSONObject profile(String t)throws JSONException{return obj("tenant",t,"user_id",user,"name","GSM Gateway","user_type",3,"profile_image_url","");}
+    private JSONObject properties(String t)throws JSONException{return obj("profile",profile(t),"settings",obj("initial_status",1),"buddylist",obj("screened",false,"user",new JSONArray().put(buddy(t))));}
+    private JSONObject allUsers(String t)throws JSONException{return obj("user",new JSONArray().put(obj("tenant",t,"user_id",SmsProtocol.BUDDY,"user_name",SmsProtocol.NAME,"user_group","SMS","disabledBuddy",false)));}
+    private static long parseTime(String value,long fallback){try{if(value==null||value.isEmpty()||value.equals("null"))return fallback;try{return Long.parseLong(value);}catch(NumberFormatException ignored){}java.text.SimpleDateFormat f=new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss",Locale.ROOT);f.setTimeZone(TimeZone.getTimeZone("UTC"));return f.parse(value).getTime();}catch(Exception e){return fallback;}}
+    synchronized void receive(WebSocket c,String wire){
+        String tenant=sessions.get(c);if(tenant==null){c.close(1008,"UC authentication required");return;}
+        Object id=null;
+        try{
+            JSONObject q=new JSONObject(wire);id=q.opt("id");if(!"2.0".equals(q.optString("jsonrpc"))||!(id==null||id==JSONObject.NULL||id instanceof String||id instanceof Number)){c.close(1008,"Invalid UC request");return;}
+            JSONObject p=q.optJSONObject("params");if(p==null)p=new JSONObject();
+            String method=q.optString("method");Object result;
+            long now=System.currentTimeMillis();
+            switch(method){
+                case "GetProperties":if(!user.equals(p.optString("user_id",user))||!tenant.equals(p.optString("tenant",tenant)))throw new SecurityException();result=properties(tenant);break;
+                case "GetAllUsers":result=allUsers(tenant);break;
+                case "SubscribeStatus":result=obj("tstamp",now);ready.add(c);log.accept("UC SMS chat ready");break;
+                case "ChangeStatus":result=obj("tstamp",now,"dlk","");break;
+                case "keepalive":notify(c,"keepalive",obj("tstamp",now));result=obj("tstamp",now);break;
+                case "GetUnreadText":{
+                    requireReady(c);JSONArray arr=new JSONArray();for(SmsChat.Message m:chat.unread())arr.put(SmsProtocol.incoming(m,tenant));result=obj("tstamp",now,"message",arr,"complete",true);break;}
+                case "ReadText":{
+                    requireReady(c);JSONArray a=p.optJSONArray("message");if(a!=null&&a.length()<=250)for(int i=0;i<a.length();i++){JSONObject v=a.optJSONObject(i);if(v!=null)chat.read(v.optLong("action_id",-1));}result=obj("tstamp",now);break;}
+                case "SearchTexts":{
+                    requireReady(c);if(!SmsProtocol.BUDDY.equals(p.optString("user_id"))||(!p.isNull("tenant")&&!tenant.equals(p.optString("tenant"))))throw new SecurityException();
+                    int limit=Math.max(1,Math.min(100,p.optInt("max",50)));long begin=parseTime(p.optString("begin"),0),end=parseTime(p.optString("end"),Long.MAX_VALUE);
+                    JSONArray a=new JSONArray();for(SmsChat.Message m:chat.history(limit,begin,end,p.optBoolean("asc")))a.put(obj("log_id",SmsProtocol.id(m.id,m.time),"content",SmsProtocol.escape(m.text),"ctype",1,"sender",m.outgoing?"self":"sms","tstamp",m.time,"topic_id","sms"));
+                    result=obj("logs",a,"senders",obj("self",SmsProtocol.sender(tenant,user),"sms",SmsProtocol.sender(tenant,SmsProtocol.BUDDY)),"complete",a.length()<limit);break;}
+                case "SendText":{
+                    requireReady(c);JSONArray a=p.optJSONArray("target");JSONObject dst=a==null||a.length()!=1?null:a.optJSONObject(0);
+                    if(dst==null||!SmsProtocol.BUDDY.equals(dst.optString("user_id"))||!tenant.equals(dst.optString("tenant",tenant))||p.optInt("ctype")!=1)throw new SecurityException();
+                    if(!chat.canSend())throw new IllegalStateException("SMS sending disabled");
+                    SmsChat.Message m=chat.send(p.optString("text",""));result=obj("action_id",m.id,"tstamp",m.time,"topic_ids",new JSONArray().put(obj("tenant",tenant,"user_id",SmsProtocol.BUDDY,"topic_id","sms")));break;}
+                case "Logout":reply(c,id,obj());c.close(1000,"Logout");return;
+                default:error(c,id,-32601,"Unsupported UC method");return;
+            }
+            reply(c,id,result);
+            if("SubscribeStatus".equals(method))notify(c,"StatusNotified",obj("users",new JSONArray().put(obj("sender",SmsProtocol.sender(tenant,SmsProtocol.BUDDY),"client_param",obj("status",1,"display","","name",SmsProtocol.NAME)))));
+        }catch(SecurityException e){error(c,id,-32001,"Access denied");}catch(IllegalArgumentException e){error(c,id,-32602,"Use number: message; ordinary mobile number only");}catch(IllegalStateException e){error(c,id,-32002,"SMS disabled, rate limited or no default SIM");}catch(Exception e){error(c,id,-32003,"SMS operation failed");log.accept("UC SMS operation failed: "+e.getClass().getSimpleName());}
+    }
+    private void requireReady(WebSocket c){if(!ready.contains(c))throw new SecurityException();}
+    synchronized boolean publish(SmsChat.Message m){
+        boolean sent=false;for(WebSocket c:new ArrayList<>(ready)){String t=sessions.get(c);if(t!=null&&c.isOpen())try{notify(c,"RecvText",SmsProtocol.incoming(m,t));sent=true;}catch(Exception ignored){}}
+        return sent;
+    }
+    synchronized void close(WebSocket c){paths.remove(c);ready.remove(c);sessions.remove(c);}
+    synchronized void shutdown(){for(WebSocket c:new ArrayList<>(paths))try{c.close(1001,"Gateway stopped");}catch(Exception ignored){}paths.clear();sessions.clear();ready.clear();nonces.clear();Arrays.fill(password,(byte)0);}
+}
