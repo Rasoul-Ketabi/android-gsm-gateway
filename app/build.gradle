@@ -2,7 +2,7 @@ plugins { id 'com.android.application' }
 android {
     namespace 'org.persisca.gsmgateway'
     compileSdk 35
-    defaultConfig { applicationId 'org.persisca.gsmgateway'; minSdk 30; targetSdk 35; versionCode 13; versionName '0.5.0-cellular-control-pilot' }
+    defaultConfig { applicationId 'org.persisca.gsmgateway'; minSdk 30; targetSdk 35; versionCode 14; versionName '0.5.1-route-quality' }
     sourceSets { main.java.srcDirs += '../core/src/main/java' }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }

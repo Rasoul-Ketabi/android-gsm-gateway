@@ -17,6 +17,7 @@ final class SipLab {
     private final Map<WebSocket,Map<String,Long>> registered=new ConcurrentHashMap<>();
     private final Consumer<String> log;
     private final Map<WebSocket,Map<String,String>> contacts=new ConcurrentHashMap<>();
+    private final Map<WebSocket,Long> lastMainRegister=new HashMap<>();
     private LabMedia.Factory mediaFactory,gsmMedia;
     private GsmControl gsm;
     synchronized void configureGsm(GsmControl g,LabMedia.Factory m){gsm=g;gsmMedia=m;}
@@ -49,28 +50,28 @@ final class SipLab {
         peers.put(c,g);registered.put(c,new ConcurrentHashMap<>());contacts.put(c,new ConcurrentHashMap<>());log.accept("SIP WSS transport authenticated");return true;
     }
     boolean has(WebSocket c){return peers.containsKey(c);}
-    synchronized void close(WebSocket c){peers.remove(c);registered.remove(c);contacts.remove(c);if(call!=null&&call.socket==c){log.accept("SIP call transport closed");finish();}}
+    synchronized void close(WebSocket c){peers.remove(c);registered.remove(c);contacts.remove(c);lastMainRegister.remove(c);if(call!=null&&call.socket==c){log.accept("SIP call transport closed");finish();}}
     static final class Request {
         final String method,uri,body;final Map<String,List<String>> headers=new LinkedHashMap<>();
         Request(String wire){
-            if(wire.length()>65536||wire.indexOf('\0')>=0)throw new IllegalArgumentException();
-            int end=wire.indexOf("\r\n\r\n");if(end<0)throw new IllegalArgumentException();
+            if(wire.length()>65536||wire.indexOf('\0')>=0)throw new IllegalArgumentException("size-or-nul");
+            int end=wire.indexOf("\r\n\r\n");if(end<0)throw new IllegalArgumentException("header-terminator");
             String[] lines=wire.substring(0,end).split("\r\n",-1);
             String[] first=lines[0].split(" ",-1);
-            if(first.length!=3||!"SIP/2.0".equals(first[2])||!first[0].matches("[A-Z]{3,20}")||!first[1].startsWith("sip:"))throw new IllegalArgumentException();
+            if(first.length!=3||!"SIP/2.0".equals(first[2])||!first[0].matches("[A-Z]{3,20}")||!(first[1].startsWith("sip:")||("OPTIONS".equals(first[0])&&"*".equals(first[1]))))throw new IllegalArgumentException("request-line");
             method=first[0];uri=first[1];
             for(int i=1;i<lines.length;i++){
-                int sep=lines[i].indexOf(':');if(sep<=0||lines[i].length()>8192||lines[i].startsWith(" ")||lines[i].startsWith("\t"))throw new IllegalArgumentException();
+                int sep=lines[i].indexOf(':');if(sep<=0||lines[i].length()>8192||lines[i].startsWith(" ")||lines[i].startsWith("\t"))throw new IllegalArgumentException("header-format");
                 String k=lines[i].substring(0,sep).trim().toLowerCase(Locale.ROOT);
                 switch(k){case "v":k="via";break;case "f":k="from";break;case "t":k="to";break;case "i":k="call-id";break;case "m":k="contact";break;case "l":k="content-length";break;}
-                if(!k.matches("[a-z0-9-]+"))throw new IllegalArgumentException();
+                if(!k.matches("[a-z0-9-]+"))throw new IllegalArgumentException("header-name");
                 headers.computeIfAbsent(k,x->new ArrayList<>()).add(lines[i].substring(sep+1).trim());
             }
-            for(String k:Arrays.asList("from","to","call-id","cseq"))if(headers.getOrDefault(k,Collections.emptyList()).size()!=1||one(k).isEmpty())throw new IllegalArgumentException();
-            if(one("via").isEmpty()||!one("cseq").matches("[0-9]+ "+method))throw new IllegalArgumentException();
+            for(String k:Arrays.asList("from","to","call-id","cseq"))if(headers.getOrDefault(k,Collections.emptyList()).size()!=1||one(k).isEmpty())throw new IllegalArgumentException("mandatory-header");
+            if(one("via").isEmpty()||!one("cseq").matches("[0-9]+[ \\t]+"+method))throw new IllegalArgumentException("via-or-cseq");
             List<String> lengths=headers.getOrDefault("content-length",Collections.emptyList());
             body=wire.substring(end+4);int bytes=body.getBytes(StandardCharsets.UTF_8).length;
-            if(lengths.size()>1||(lengths.isEmpty()?bytes!=0:Integer.parseInt(lengths.get(0))!=bytes))throw new IllegalArgumentException();
+            if(lengths.size()>1||(lengths.isEmpty()?bytes!=0:Integer.parseInt(lengths.get(0))!=bytes))throw new IllegalArgumentException("body-length");
         }
         String one(String k){List<String> a=headers.get(k);return a==null||a.isEmpty()?"":a.get(0);}
     }
@@ -93,8 +94,8 @@ final class SipLab {
         return b.append(extra).append(body.isEmpty()?"":"Content-Type: application/sdp\r\n").append("Content-Length: ").append(body.getBytes(StandardCharsets.UTF_8).length).append("\r\n\r\n").append(body).toString();
     }
     synchronized void receive(WebSocket c,String wire){
-        if("\r\n\r\n".equals(wire)){c.send("\r\n");return;}
-        if("\r\n".equals(wire))return;
+        if("\r\n\r\n".equals(wire)||"\n\n".equals(wire)){c.send("\r\n");return;}
+        if("\r\n".equals(wire)||"\n".equals(wire)||wire.isEmpty())return;
         Grant g=peers.get(c);Map<String,Long> regs=registered.get(c);
         if(g==null||regs==null){c.close(1008,"SIP authentication required");return;}
         try{
@@ -114,7 +115,7 @@ final class SipLab {
                     if(!contact.startsWith("<sip:")&&!contact.startsWith("sip:")){c.send(response(r,400,"Bad Request",""));return;}
                     regs.put(from,androidFreeNow()+Math.min(REG_MS,exp*1000L));
                     String clean=contact.replaceAll("(?i);expires=[0-9]+","");
-                    contacts.get(c).put(from,clean);
+                    contacts.get(c).put(from,clean);if(!from.endsWith("~video"))lastMainRegister.put(c,androidFreeNow());
                     c.send(response(r,200,"OK","Contact: "+clean+";expires="+exp+"\r\nExpires: "+exp+"\r\n"));
                     log.accept(from.endsWith("~video")?"SIP video registration acknowledged (no media)":"SIP REGISTER acknowledged");return;
                 case "OPTIONS":
@@ -131,7 +132,7 @@ final class SipLab {
                     else c.send(response(r,481,"Call/Transaction Does Not Exist",""));return;
                 default:c.send(response(r,405,"Method Not Allowed","Allow: REGISTER, OPTIONS, INVITE, ACK, CANCEL, BYE\r\n"));
             }
-        }catch(Exception e){log.accept("Malformed SIP request rejected: "+e.getClass().getSimpleName());c.close(1008,"Invalid SIP request");}
+        }catch(Exception e){String reason=e.getMessage();if(!Arrays.asList("size-or-nul","header-terminator","request-line","header-format","header-name","mandatory-header","via-or-cseq","body-length").contains(reason))reason=e.getClass().getSimpleName();log.accept("Malformed SIP request rejected: "+reason);if(c.isOpen())c.close(1008,"Invalid SIP request");}
     }
 
     private static final class Dialog {
@@ -176,12 +177,12 @@ final class SipLab {
     synchronized boolean dial(){return dialInternal(null,"1000");}
     private boolean dialInternal(String gsmId,String caller){
         if(call!=null||mediaFactory==null||(gsmId!=null&&gsmMedia==null))return false;
-        WebSocket socket=null;String phone=null,contact=null;
+        WebSocket socket=null;String phone=null,contact=null;long newest=Long.MIN_VALUE;
         outer:for(Map.Entry<WebSocket,Map<String,Long>> e:registered.entrySet()){
             for(Map.Entry<String,Long> r:e.getValue().entrySet()){
                 if(r.getKey().endsWith("~video")||r.getValue()<=androidFreeNow()||!e.getKey().isOpen())continue;
                 Map<String,String> cs=contacts.get(e.getKey());if(cs==null||cs.get(r.getKey())==null)continue;
-                socket=e.getKey();phone=r.getKey();contact=cs.get(phone);break outer;
+                long stamp=lastMainRegister.getOrDefault(e.getKey(),0L);if(socket==null||stamp>newest){socket=e.getKey();phone=r.getKey();contact=cs.get(phone);newest=stamp;}
             }
         }
         if(socket==null)return false;

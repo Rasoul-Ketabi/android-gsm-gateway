@@ -46,7 +46,7 @@ public final class PrivilegedAudioProbe {
     }
     public static void main(String[] args){
         // A bounded one-shot process even if a vendor audio API hangs.
-        Thread watchdog=new Thread(()->{SystemClock.sleep(12000);report("Helper watchdog expired");Runtime.getRuntime().halt(124);},"root-probe-timeout");watchdog.setDaemon(true);watchdog.start();
+        Thread watchdog=new Thread(()->{SystemClock.sleep(20000);report("Helper watchdog expired");Runtime.getRuntime().halt(124);},"root-probe-timeout");watchdog.setDaemon(true);watchdog.start();
         int uid=android.os.Process.myUid();report("Helper actual UID="+uid);
         if(uid!=0||args.length!=1||(!args[0].equals("mic")&&!args[0].equals("gsm"))){report("Root UID or explicit mode required");System.exit(2);return;}
         try{
@@ -60,18 +60,7 @@ public final class PrivilegedAudioProbe {
                 report(choice==null?"Root microphone: no readable profile":"Root microphone readable: source="+choice.source+" rate="+choice.rate);
             }else{
                 if(mode!=AudioManager.MODE_IN_CALL){report("No active cellular call in MODE_IN_CALL; test skipped");System.exit(3);return;}
-                boolean telephonyOut=false,telephonyIn=false;
-                for(AudioDeviceInfo d:manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS))if(d.getType()==AudioDeviceInfo.TYPE_TELEPHONY)telephonyOut=true;
-                for(AudioDeviceInfo d:manager.getDevices(AudioManager.GET_DEVICES_INPUTS))if(d.getType()==AudioDeviceInfo.TYPE_TELEPHONY)telephonyIn=true;
-                report("Telephony input declared="+telephonyIn+" output declared="+telephonyOut);
-                // Only capture aggregate counts from a user-initiated test call. No injection or mute.
-                boolean readable=false;
-                outer:for(int rate:new int[]{48000,44100,32000,16000,8000})for(int source:new int[]{MediaRecorder.AudioSource.VOICE_DOWNLINK,MediaRecorder.AudioSource.VOICE_CALL}){
-                    if(manager.getMode()!=AudioManager.MODE_IN_CALL){report("Cellular call ended; test stopped");break outer;}
-                    if(AudioInputProbe.test(source,rate,PrivilegedAudioProbe::report)){report("Root cellular capture readable: source="+source+" rate="+rate+"; nonzero peak needed to confirm signal");readable=true;break outer;}
-                }
-                if(!readable)report("Root cellular capture: no readable profile");
-                report("Uplink injection not tested; declared route is not proof of working injection");
+                CellularRouteProbe.run(context,manager,PrivilegedAudioProbe::report);
             }
             report("Helper finished");System.exit(0);
         }catch(Throwable e){report("Helper failed: "+e.getClass().getSimpleName());System.exit(1);}
