@@ -27,8 +27,12 @@ public final class PalProbe extends WebSocketServer {
     private final Consumer<String> log;
     private final LpcServer lpc;
     private final SipLab sip;
+    private UcSmsServer uc;private SmsChat sms;private boolean smsPreview;
     private String advertisedHost="";private volatile boolean listenerFailed;
     public boolean listenerFailed(){return listenerFailed;}
+    public void configureSms(SmsChat backend,boolean preview){sms=backend;smsPreview=preview;uc=new UcSmsServer(user,password,backend,log);}
+    public boolean smsConnected(){return uc!=null&&uc.connected();}
+    public void publishSms(SmsChat.Message m,boolean push){if(uc==null)return;uc.publish(m);if(push&&lpc!=null)try{if(lpc.hasSmsPeer(user,lastTenant)&&sms.bindOwner(lastTenant)&&lpc.sendSmsNotice(user,lastTenant,m.id,smsPreview?m.text:"New SIM SMS — open SIM SMS chat"))log.accept("LPC SMS notification submitted");}catch(Exception e){log.accept("LPC SMS notification unavailable");}}
     public void setAdvertisedHost(String host){advertisedHost=host;}
     private final Map<WebSocket,String> sessions=new ConcurrentHashMap<>();
     private final Map<WebSocket,String> challenges=new ConcurrentHashMap<>();
@@ -76,6 +80,7 @@ public final class PalProbe extends WebSocketServer {
     @Override public void onOpen(WebSocket c,ClientHandshake h){
         if(getConnections().size()>18){log.accept("WSS global connection limit");c.close(1013,"Busy");return;}
         String path=h.getResourceDescriptor().split("\\?",2)[0];
+        if("/uc/wssep".equals(path)||"/uc/ws".equals(path)){if(uc==null){c.close(1008,"SMS disabled");return;}uc.open(c,h.getResourceDescriptor());return;}
         if("/phone".equals(path)){
             if(sip.peerCount()>=10){log.accept("SIP transport limit");c.close(1013,"Busy");return;}
             try{Map<String,String> q=query(h.getResourceDescriptor());if(!"sip".equals(c.getProtocol().getProvidedProtocol())){log.accept("SIP auth rejected: subprotocol");c.close(1008,"SIP authentication failed");}else if(!sip.open(c,q.get("Authorization"),q.get("phoneid")))c.close(1008,"SIP authentication failed");}catch(Exception e){c.close(1008,"Invalid SIP connection");}return;
@@ -102,6 +107,7 @@ public final class PalProbe extends WebSocketServer {
     private boolean ownPhone(String t,String p){for(int i=1;i<=4;i++)if(phone(t,i).equals(p))return true;return false;}
     private JSONObject config()throws JSONException{
         JSONObject o=new JSONObject().put("version","3.14.5").put("product","GSM Gateway Lab (PAL compatibility profile)").put("webphone.pal.mfa","false").put("webphone.pal.ping_interval","20000").put("sip.wss.port",Integer.toString(getPort()));
+        if(uc!=null)o.put("webphone.uc.host",(advertisedHost.isEmpty()?getAddress().getAddress().getHostAddress():advertisedHost)+":"+getPort());
         if(lpc!=null&&!ssid.isEmpty())o.put("webphone.lpc.port",Integer.toString(lpc.port())).put("webphone.lpc.keyhash",spki).put("webphone.lpc.wifi",ssid).put("webphone.lpc.pn","false");
         return o;
     }
@@ -137,6 +143,7 @@ public final class PalProbe extends WebSocketServer {
         lpc.authorize(phone,token,voip,app);return true;
     }
     @Override public void onMessage(WebSocket c,String s){
+        if(uc!=null&&uc.has(c)){uc.receive(c,s);return;}
         if(sip.has(c)){sip.receive(c,s);return;}
         Object id=JSONObject.NULL;
         try{
@@ -178,9 +185,9 @@ public final class PalProbe extends WebSocketServer {
     public boolean answerAudio(){return sip.answer();}
     public boolean dialAudio(){return sip.dial();}
     public boolean hangupAudio(){return sip.hangup();}
-    public void shutdownMedia(){sip.shutdown();}
+    public void shutdownMedia(){if(uc!=null)uc.shutdown();sip.shutdown();}
     public boolean sendTest(boolean call)throws Exception{return lpc!=null&&lpc.sendTest(call,user,lastTenant,advertisedHost.isEmpty()?getAddress().getAddress().getHostAddress():advertisedHost,getPort());}
     @Override public void onMessage(WebSocket c,java.nio.ByteBuffer b){c.close(1003,"Text only");}
-    @Override public void onClose(WebSocket c,int code,String reason,boolean remote){boolean wasSip=sip.has(c);sip.close(c);sessions.remove(c);challenges.remove(c);String safe=Arrays.asList("SIP authentication failed","Invalid SIP connection","Unsupported path","Authentication failed","Malformed login","Authentication required","Invalid SIP request","SIP authentication required").contains(reason)?reason:"";log.accept((wasSip?"SIP":"PAL/WSS")+" session closed: "+code+(safe.isEmpty()?"":" ("+safe+")"));}
+    @Override public void onClose(WebSocket c,int code,String reason,boolean remote){if(uc!=null&&uc.has(c)){uc.close(c);log.accept("UC session closed: "+code);return;}boolean wasSip=sip.has(c);sip.close(c);sessions.remove(c);challenges.remove(c);String safe=Arrays.asList("SIP authentication failed","Invalid SIP connection","Unsupported path","Authentication failed","Malformed login","Authentication required","Invalid SIP request","SIP authentication required").contains(reason)?reason:"";log.accept((wasSip?"SIP":"PAL/WSS")+" session closed: "+code+(safe.isEmpty()?"":" ("+safe+")"));}
     @Override public void onError(WebSocket c,Exception e){if(c==null)listenerFailed=true;log.accept("PAL transport error: "+e.getClass().getSimpleName());}
 }

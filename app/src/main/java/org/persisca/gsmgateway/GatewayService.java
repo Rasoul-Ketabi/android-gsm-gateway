@@ -16,7 +16,7 @@ public final class GatewayService extends Service {
     private static final String CHANNEL="gateway-running";
     static volatile GatewayService current;
     static volatile String status="Stopped",address="",endpoint="";
-    static volatile boolean running,stopping,registered;
+    static volatile boolean running,stopping,registered,smsConnected;
     private final Handler main=new Handler(Looper.getMainLooper());
     private final ExecutorService io=Executors.newSingleThreadExecutor();
     private volatile boolean ending,busy;
@@ -71,7 +71,7 @@ public final class GatewayService extends Service {
         if(ending||cfg==null||identity==null)return;
         InetAddress a=LanSelector.choose(this,cfg);
         if(Objects.equals(a,bound)&&pal!=null&&!pal.listenerFailed()){
-            registered=pal.hasMainRegistration();
+            registered=pal.hasMainRegistration();smsConnected=pal.smsConnected();
             if(mdns!=null&&!mdns.getHostName().equalsIgnoreCase(cfg.host+".")){state("Hostname conflict — reconnect or use manual LAN DNS");}
             return;
         }
@@ -82,6 +82,7 @@ public final class GatewayService extends Service {
             nextLpc=new LpcServer(a,cfg.lpcPort,identity.tls,this::log);
             nextPal=new PalProbe(new InetSocketAddress(a,cfg.port),identity.tls,cfg.user,cfg.password,cfg.wifi,identity.spki,nextLpc,this::log);
             nextPal.setAdvertisedHost(cfg.host);byte[] key=new SettingsVault(this).sipSecret();try{nextPal.configureGrantKey(key);}finally{Arrays.fill(key,(byte)0);}
+            if(new SettingsVault(this).prefs.getBoolean("smsReceive",false))nextPal.configureSms(SmsStore.get(this),new SettingsVault(this).prefs.getBoolean("smsPreview",false));
             nextPal.configureMedia(()->new RtcLab(getApplicationContext(),this::log,cfg.source,cfg.rate));
             if(cfg.cellular)nextPal.configureGsm(cellular,()->new RtcLab(getApplicationContext(),this::log,cfg.source,cfg.rate,true,cfg.backend!=0,cfg.backend==2));
             if(ending){nextLpc.close();nextPal.shutdownMedia();return;}
@@ -105,7 +106,7 @@ public final class GatewayService extends Service {
     private static javax.jmdns.ServiceInfo ServiceInfoCreate(String label,int port){return javax.jmdns.ServiceInfo.create("_gsmgateway._tcp.local.",label,port,"GSM Gateway");}
     private void releaseListeners(){
         try{mainSync(()->cellular.disable());}catch(Exception ignored){}
-        PalProbe old=pal;LpcServer lp=lpc;pal=null;lpc=null;bound=null;address="";registered=false;
+        PalProbe old=pal;LpcServer lp=lpc;pal=null;lpc=null;bound=null;address="";registered=false;smsConnected=false;
         if(old!=null){try{old.shutdownMedia();}catch(Exception ignored){}try{old.stop(1000);}catch(Exception ignored){}}
         if(lp!=null)lp.close();
         if(mdns!=null){try{mdns.close();}catch(Exception ignored){}mdns=null;}
@@ -116,6 +117,7 @@ public final class GatewayService extends Service {
         io.execute(()->{releaseListeners();if(wake!=null&&wake.isHeld())wake.release();main.post(()->{running=false;stopping=false;status="Stopped";endpoint="";stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();});});
     }
     @Override public void onDestroy(){main.removeCallbacks(tick);if(!ending){ending=true;stopping=true;io.execute(()->{releaseListeners();if(wake!=null&&wake.isHeld())wake.release();running=false;stopping=false;status="Stopped";endpoint="";});}if(current==this)current=null;io.shutdown();super.onDestroy();}
+    static void publishSms(SmsChat.Message m,boolean push){GatewayService s=current;if(s==null||s.ending)return;try{s.io.execute(()->{PalProbe p=s.pal;if(p!=null&&!s.ending)try{p.publishSms(m,push);}catch(Exception e){s.log("SMS live publication failed");}});}catch(java.util.concurrent.RejectedExecutionException ignored){}}
     static void audioAction(int action){GatewayService s=current;if(s==null||s.ending)return;s.io.execute(()->{PalProbe p=s.pal;if(p==null)return;try{boolean ok=action==0?p.answerAudio():action==1?p.dialAudio():p.hangupAudio();if(!ok)s.log("No eligible lab call");}catch(Exception e){s.log("Lab call action failed");}});}
     static void testPush(boolean call){GatewayService s=current;if(s==null||s.ending)return;s.io.execute(()->{PalProbe p=s.pal;if(p==null)return;try{if(!p.sendTest(call))s.log("No authorized LPC device or pending test");}catch(Exception e){s.log("Push test failed");}});}
 }
