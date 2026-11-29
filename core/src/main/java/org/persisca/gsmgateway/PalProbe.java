@@ -5,72 +5,158 @@ import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.security.*;
 import java.util.*;
+import java.util.concurrent.*;
 import java.util.function.Consumer;
-import java.util.regex.*;
 import javax.net.ssl.*;
+import org.json.*;
 import org.java_websocket.WebSocket;
 import org.java_websocket.drafts.Draft_6455;
 import org.java_websocket.handshake.ClientHandshake;
 import org.java_websocket.server.DefaultSSLWebSocketServerFactory;
 import org.java_websocket.server.WebSocketServer;
 
-/** Diagnostic only: no PBX feature, no SIP registrar, no vendor licence impersonation. */
+/** Independent, authenticated PAL subset for the local push feasibility test. */
 public final class PalProbe extends WebSocketServer {
+    public static final class Identity {
+        public final SSLContext tls; public final String spki;
+        Identity(SSLContext t,String h){tls=t;spki=h;}
+    }
     private final byte[] password;
-    private final String user;
+    private final String user, ssid, spki;
     private final Consumer<String> log;
-    private final Set<WebSocket> authenticated = java.util.concurrent.ConcurrentHashMap.newKeySet();
-    private static final Set<String> KNOWN = new HashSet<>(Arrays.asList("login", "getProductInfo", "getConfig", "getExtension", "getExtensionProperties", "updatePhoneIndex", "createSIPAccessToken", "pnmanage", "pnmanageNew", "status"));
-    private static final Pattern METHOD = Pattern.compile("\"method\"\\s*:\\s*\"([A-Za-z][A-Za-z0-9_]{0,63})\"");
-
-    public PalProbe(InetSocketAddress bind, SSLContext tls, String user, String password, Consumer<String> log) {
-        super(bind, 2, Collections.singletonList(new Draft_6455(Collections.emptyList(), 65536)));
-        if (bind.getAddress() == null || !(bind.getAddress().isSiteLocalAddress() || bind.getAddress().isLoopbackAddress())) throw new IllegalArgumentException("Private IPv4 address required");
-        if (!(bind.getAddress() instanceof Inet4Address) || user.isEmpty() || password.length() < 12) throw new IllegalArgumentException("IPv4, user and 12+ character password required");
-        this.user = user; this.password = password.getBytes(StandardCharsets.UTF_8); this.log = log;
-        setWebSocketFactory(new DefaultSSLWebSocketServerFactory(tls));
-        setConnectionLostTimeout(30); setMaxPendingConnections(8);
+    private final LpcServer lpc;
+    private final Map<WebSocket,String> sessions=new ConcurrentHashMap<>();
+    private final Map<WebSocket,String> challenges=new ConcurrentHashMap<>();
+    private final SecureRandom rng=new SecureRandom();
+    private volatile String lastTenant="";
+    private static final Set<String> KNOWN=new HashSet<>(Arrays.asList("login","getProductInfo","ping","getExtensionProperties","getExtensions","getPhonebooks","getContactList","getUserMenu","getOptions","getVoicemails","pnmanage","createAuthHeader","getAuthInfo","setExtensionProperties"));
+    public PalProbe(InetSocketAddress bind,SSLContext tls,String user,String password,Consumer<String> log){
+        this(bind,tls,user,password,"","",null,log);
     }
-    public static SSLContext tls(InputStream in, char[] pass) throws Exception {
-        KeyStore ks = KeyStore.getInstance("PKCS12"); ks.load(in, pass);
-        KeyManagerFactory km = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()); km.init(ks, pass);
-        SSLContext ctx = SSLContext.getInstance("TLSv1.2"); ctx.init(km.getKeyManagers(), null, new SecureRandom()); return ctx;
+    public PalProbe(InetSocketAddress bind,SSLContext tls,String user,String password,String ssid,String spki,LpcServer lpc,Consumer<String> log){
+        super(bind,2,Collections.singletonList(new Draft_6455(Collections.emptyList(),65536)));
+        if(!(bind.getAddress() instanceof Inet4Address)||!(bind.getAddress().isSiteLocalAddress()||bind.getAddress().isLoopbackAddress())||!user.matches("[A-Za-z0-9._-]{1,64}")||password.length()<12)throw new IllegalArgumentException("Invalid lab account or LAN address");
+        this.user=user;this.password=password.getBytes(StandardCharsets.UTF_8);this.ssid=ssid;this.spki=spki;this.lpc=lpc;this.log=log;
+        setWebSocketFactory(new DefaultSSLWebSocketServerFactory(tls));setConnectionLostTimeout(30);setMaxPendingConnections(8);
     }
-    private static Map<String,String> query(String target) throws Exception {
-        int pos = target.indexOf('?'); Map<String,String> result = new HashMap<>();
-        if (pos < 0) return result;
-        for (String part: target.substring(pos+1).split("&")) {
-            String[] p = part.split("=",2); String k=URLDecoder.decode(p[0],"UTF-8");
-            if (p.length == 2 && (k.equals("login_user") || k.equals("login_password"))) {
-                if (result.containsKey(k)) throw new IllegalArgumentException("Duplicate login field");
+    public static Identity identity(InputStream in,char[] pass)throws Exception{
+        KeyStore ks=KeyStore.getInstance("PKCS12");ks.load(in,pass);
+        String alias=null;
+        for(String a:Collections.list(ks.aliases()))if(ks.isKeyEntry(a)){if(alias!=null)throw new KeyStoreException("Multiple identities");alias=a;}
+        if(alias==null)throw new KeyStoreException("Missing key entry");
+        java.security.cert.X509Certificate cert=(java.security.cert.X509Certificate)ks.getCertificate(alias);cert.checkValidity();
+        String hash=Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(cert.getPublicKey().getEncoded()));
+        KeyManagerFactory km=KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());km.init(ks,pass);
+        SSLContext ctx=SSLContext.getInstance("TLS");ctx.init(km.getKeyManagers(),null,new SecureRandom());return new Identity(ctx,hash);
+    }
+    public static SSLContext tls(InputStream in,char[] pass)throws Exception{return identity(in,pass).tls;}
+    private static Map<String,String> query(String target)throws Exception{
+        Map<String,String> result=new HashMap<>();int pos=target.indexOf('?');if(pos<0)return result;
+        for(String item:target.substring(pos+1).split("&")){
+            String[] p=item.split("=",2);String k=URLDecoder.decode(p[0],"UTF-8");
+            if(Arrays.asList("login_user","login_password","tenant").contains(k)){
+                if(p.length!=2||result.containsKey(k))throw new IllegalArgumentException("Invalid login field");
                 result.put(k,URLDecoder.decode(p[1],"UTF-8"));
             }
-        }
-        return result;
+        }return result;
     }
-    @Override public void onStart() { log.accept("WSS listener ready"); }
-    @Override public void onOpen(WebSocket c, ClientHandshake h) {
-        if (getConnections().size() > 4) { c.close(1013,"Busy"); return; }
-        if (!h.getResourceDescriptor().split("\\?",2)[0].equals("/pbx/ws")) { log.accept("Rejected: unsupported path"); c.close(1008,"Unsupported path"); return; }
-        log.accept("PAL WebSocket connected (TLS established)");
-        try {
-            Map<String,String> q = query(h.getResourceDescriptor());
-            if (!q.containsKey("login_password")) { log.accept("Client requests nonce login: not implemented in probe"); c.close(1008,"Nonce login not implemented"); return; }
-            boolean pass = MessageDigest.isEqual(password,q.get("login_password").getBytes(StandardCharsets.UTF_8));
-            if (!user.equals(q.get("login_user")) || !pass) { log.accept("PAL authentication rejected"); c.close(1008,"Authentication failed"); return; }
-            authenticated.add(c); log.accept("PAL URL credentials verified locally (NOT full PAL login)");
-            // A full PAL server emits product-specific login notifications here.
-            // Do not fabricate a successful response; report the explicit limitation.
-            c.send("{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32601,\"message\":\"Diagnostic only: PAL login notifications not implemented\"}}");
-        } catch(Exception e) { log.accept("Malformed login request"); c.close(1008,"Malformed login"); }
+    private static String md5(byte[] data)throws Exception{
+        StringBuilder b=new StringBuilder();for(byte v:MessageDigest.getInstance("MD5").digest(data))b.append(String.format(Locale.ROOT,"%02x",v&255));return b.toString();
     }
-    @Override public void onMessage(WebSocket c,String s) {
-        if (!authenticated.contains(c)) { c.close(1008,"Not authenticated"); return; }
-        Matcher m = METHOD.matcher(s); String name = m.find() ? m.group(1) : "";
-        log.accept("PAL RPC: " + (KNOWN.contains(name) ? name : "unknown/unparsed"));
-        c.send("{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32601,\"message\":\"Diagnostic only: method not implemented\"}}");
+    private void active(WebSocket c,String tenant)throws JSONException{
+        sessions.put(c,tenant);lastTenant=tenant;log.accept("PAL local account authenticated");
+        c.send(new JSONObject().put("jsonrpc","2.0").put("method","notify_serverstatus").put("params",new JSONObject().put("status","active")).toString());
     }
-    @Override public void onMessage(WebSocket c,java.nio.ByteBuffer b) { c.close(1003,"Text only"); }
-    @Override public void onClose(WebSocket c,int code,String reason,boolean remote) { authenticated.remove(c); log.accept("WebSocket closed: "+code); }
-    @Override public void onError(WebSocket c,Exception e) { log.accept("Transport error: "+e.getClass().getSimpleName()); if(e instanceof java.net.BindException)log.accept("Bind failed: verify current LAN IPv4 and choose an unused port, e.g. 8444."); }
+    @Override public void onStart(){log.accept("WSS listener ready");}
+    @Override public void onOpen(WebSocket c,ClientHandshake h){
+        if(getConnections().size()>6){c.close(1013,"Busy");return;}
+        if(!h.getResourceDescriptor().split("\\?",2)[0].equals("/pbx/ws")){c.close(1008,"Unsupported path");return;}
+        try{
+            Map<String,String> q=query(h.getResourceDescriptor());String tenant=q.getOrDefault("tenant","");
+            if(!user.equals(q.get("login_user"))||!tenant.matches("[A-Za-z0-9._-]{0,64}")){c.close(1008,"Authentication failed");return;}
+            if(q.containsKey("login_password")){
+                if(!MessageDigest.isEqual(password,q.get("login_password").getBytes(StandardCharsets.UTF_8))){c.close(1008,"Authentication failed");return;}
+                active(c,tenant);
+            }else{
+                byte[] nonce=new byte[24];rng.nextBytes(nonce);String n=Base64.getUrlEncoder().withoutPadding().encodeToString(nonce);
+                challenges.put(c,tenant+":"+n);
+                c.send(new JSONObject().put("jsonrpc","2.0").put("method","login_password_required").put("params",new JSONObject().put("nonce",n)).toString());
+                log.accept("PAL nonce challenge issued");
+            }
+        }catch(Exception e){c.close(1008,"Malformed login");}
+    }
+    private static void reply(WebSocket c,Object id,Object result)throws JSONException{c.send(new JSONObject().put("jsonrpc","2.0").put("id",id).put("result",result).toString());}
+    private static void error(WebSocket c,Object id,int code,String msg)throws JSONException{c.send(new JSONObject().put("jsonrpc","2.0").put("id",id).put("error",new JSONObject().put("code",code).put("message",msg)).toString());}
+    private String phone(String t,int index){return t+"_"+user+"_phone"+index+"_webphone";}
+    private boolean ownPhone(String t,String p){for(int i=1;i<=4;i++)if(phone(t,i).equals(p))return true;return false;}
+    private JSONObject config()throws JSONException{
+        JSONObject o=new JSONObject().put("version","3.14.5").put("product","GSM Gateway Lab (PAL compatibility profile)").put("webphone.pal.mfa","false").put("webphone.pal.ping_interval","20000");
+        if(lpc!=null&&!ssid.isEmpty())o.put("webphone.lpc.port",Integer.toString(lpc.port())).put("webphone.lpc.keyhash",spki).put("webphone.lpc.wifi",ssid).put("webphone.lpc.pn","false");
+        return o;
+    }
+    private Object extensions(JSONObject p,String tenant)throws Exception{
+        if(!tenant.equals(p.optString("tenant","")))throw new SecurityException();
+        JSONArray names=p.optJSONArray("property_names"), users=p.optJSONArray("extension");
+        if(names==null||users==null||names.length()>40||users.length()>20)throw new IllegalArgumentException();
+        JSONArray out=new JSONArray();
+        for(int i=0;i<users.length();i++){
+            JSONArray row=new JSONArray();
+            if(!user.equals(users.optString(i))){out.put(row);continue;}
+            for(int j=0;j<names.length();j++){
+                String key=names.getString(j);String val="";
+                if(key.equals("name"))val="GSM Gateway Lab";
+                else if(key.matches("p[1-4]_ptype"))val="Web Phone";
+                else if(key.equals("pnumber"))val=phone(tenant,1)+","+phone(tenant,2)+","+phone(tenant,3)+","+phone(tenant,4);
+                else if(key.equals("language"))val="en";
+                else if(key.equals("phoneappli.enable"))val="false";
+                row.put(val);
+            }out.put(row);
+        }return out;
+    }
+    private Object push(JSONObject p,String tenant)throws Exception{
+        String phone=p.optString("username"),token=p.optString("device_id"),voip=p.optString("device_id_voip"),app=p.optString("application_id");
+        if(!ownPhone(tenant,phone)||token.isEmpty()||token.length()>512)throw new SecurityException();
+        Object service=p.opt("service_id");
+        boolean local="4".equals(String.valueOf(service));
+        if(service instanceof JSONArray){JSONArray a=(JSONArray)service;for(int i=0;i<a.length();i++)local|="4".equals(a.optString(i));}
+        String command=p.optString("command");
+        if("remove".equals(command)){if(local&&lpc!=null)lpc.revoke(phone,token);return true;}
+        if(!"set".equals(command)||!local||lpc==null||ssid.isEmpty())throw new UnsupportedOperationException();
+        if(voip.isEmpty()||voip.length()>512||app.isEmpty()||app.length()>128)throw new IllegalArgumentException();
+        lpc.authorize(phone,token,voip,app);return true;
+    }
+    @Override public void onMessage(WebSocket c,String s){
+        Object id=JSONObject.NULL;
+        try{
+            JSONObject req=new JSONObject(s);id=req.opt("id");if(id==null)id=JSONObject.NULL;
+            if(!"2.0".equals(req.optString("jsonrpc"))||!(id==JSONObject.NULL||id instanceof String||id instanceof Number)){error(c,JSONObject.NULL,-32600,"Invalid request");return;}
+            String method=req.optString("method");JSONObject p=req.optJSONObject("params");if(p==null)p=new JSONObject();
+            String tenant=sessions.get(c);
+            if(tenant==null){
+                String challenge=challenges.remove(c);
+                if(challenge==null||!"login".equals(method)){c.close(1008,"Authentication required");return;}
+                int split=challenge.indexOf(':');tenant=challenge.substring(0,split);String nonce=challenge.substring(split+1);
+                String expected=md5((user+":"+nonce+":"+md5(password)).getBytes(StandardCharsets.UTF_8));
+                if(!LpcServer.constant(expected,p.optString("login_password"))){c.close(1008,"Authentication failed");return;}
+                reply(c,id,true);active(c,tenant);return;
+            }
+            log.accept("PAL RPC: "+(KNOWN.contains(method)?method:"unknown"));
+            Object result;
+            switch(method){
+                case "getProductInfo":result=config();break;
+                case "ping":result=true;break;
+                case "getExtensionProperties":result=extensions(p,tenant);break;
+                case "getExtensions":case "getPhonebooks":case "getContactList":case "getVoicemails":result=new JSONArray();break;
+                case "pnmanage":result=push(p,tenant);break;
+                default:throw new UnsupportedOperationException();
+            }
+            if(id!=JSONObject.NULL)reply(c,id,result);
+        }catch(SecurityException e){try{error(c,id,-32001,"Access denied");}catch(Exception ignored){}}
+        catch(UnsupportedOperationException e){try{error(c,id,-32601,"Not implemented by GSM Gateway Lab");}catch(Exception ignored){}}
+        catch(Exception e){try{error(c,id,-32602,"Invalid request or parameters");}catch(Exception ignored){}}
+    }
+    public boolean sendTest(boolean call)throws Exception{return lpc!=null&&lpc.sendTest(call,user,lastTenant,getAddress().getAddress().getHostAddress(),getPort());}
+    @Override public void onMessage(WebSocket c,java.nio.ByteBuffer b){c.close(1003,"Text only");}
+    @Override public void onClose(WebSocket c,int code,String reason,boolean remote){sessions.remove(c);challenges.remove(c);log.accept("PAL session closed: "+code);}
+    @Override public void onError(WebSocket c,Exception e){log.accept("PAL transport error: "+e.getClass().getSimpleName());}
 }

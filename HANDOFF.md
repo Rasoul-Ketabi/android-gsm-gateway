@@ -23,3 +23,7 @@ User installed 0.1.0; device showed 192.168.2.104:8443, extension 1001. Start WS
 - Release pipeline packages APK and source ZIP plus docs, checksum and BUILD-INFO. Verify release exists before claiming published. If CI not completed, use prior valid version and report status. Preserve existing releases.
 - No secrets, real SMS contents, phone numbers, private CA/server keys, or passwords in public repo/logs. Debug signing is not stable unless separately configured with protected signing secret.
 - Constraints: no required Internet after initial setup, no paid vendor licenses, no Bluetooth, no required VPS, no custom iOS distribution; Android settings not web admin; Android 11 ARM32/64. Do not treat these as already achieved.
+
+
+## 0.2.0 LPC lab
+See docs/LPC-LAB.md for implemented scope, limitations and real-device test procedure. New JVM framing tests are run in CI; results must be verified for this commit. Prior 0.1.x test results are historical, and old Python tests expect deliberately unsupported RPC behavior.

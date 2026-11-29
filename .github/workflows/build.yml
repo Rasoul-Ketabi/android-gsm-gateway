@@ -27,7 +27,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - run: gradle :app:assembleDebug --no-daemon
+      - run: gradle :app:testDebugUnitTest :app:assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
           name: android-gsm-gateway-probe-apk
@@ -70,4 +70,4 @@ jobs:
           cp FULL-CONTEXT.md HANDOFF.md CHANGELOG.md dist/
           printf 'version=%s\ncommit=%s\nrun=%s\n' "$VERSION" "$GITHUB_SHA" "$GITHUB_RUN_ID" > dist/BUILD-INFO.txt
           (cd dist && sha256sum ./*.apk ./*.zip ./*.md ./BUILD-INFO.txt > SHA256SUMS.txt)
-          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Android GSM Gateway $VERSION" --prerelease --notes "Diagnostic debug APK only; no working SIP/GSM/SMS/Local Push yet. Android runtime compatibility is not verified by CI. See FULL-CONTEXT.md and HANDOFF.md. Debug signing may differ between builds."
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Android GSM Gateway $VERSION" --prerelease --notes "PAL + LPC lab debug APK; no SIP media, GSM calls or SMS yet. Local Push requires real iPhone validation. Android runtime compatibility is not verified by CI. See FULL-CONTEXT.md and HANDOFF.md. Debug signing may differ between builds."

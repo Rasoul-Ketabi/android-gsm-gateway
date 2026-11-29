@@ -10,3 +10,7 @@
 - Independent Android Java TLS WSS PAL diagnostic, test credentials, certificate selection, log UI.
 - Six historical host JVM checks passed; Android APK built in run 46288281008 and installed/opened by user. WSS startup failed on device.
 - Not a SIP server or GSM/SMS/Local Push implementation.
+
+
+## 0.2.0 LPC lab
+See docs/LPC-LAB.md for implemented scope, limitations and real-device test procedure. New JVM framing tests are run in CI; results must be verified for this commit. Prior 0.1.x test results are historical, and old Python tests expect deliberately unsupported RPC behavior.

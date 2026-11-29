@@ -47,3 +47,7 @@ Stop/reassess Brekeke if unmodified App Store client cannot connect offline with
 
 ## 6. Mandatory delivery policy (user requirement)
 At every development stage update FULL-CONTEXT.md and HANDOFF.md plus CHANGELOG.md. Build and verify actual APK, publish versioned GitHub prerelease/release with APK, source ZIP, both MDs, changelog, build commit/run metadata and checksums. Keep previous versions; no overwriting tags or silently deleting releases. Provide direct download URLs after verifying availability; if release fails provide verified Actions artifact and report blocker. Increment versionName and versionCode for new app builds; avoid embedding secrets. Keep docs accurate even if tests fail; distinguish compile, JVM tests and device tests. Do not repeatedly rerun failed builds without investigating logs. Release automation itself pending first execution at time this snapshot is authored.
+
+
+## 0.2.0 LPC lab
+See docs/LPC-LAB.md for implemented scope, limitations and real-device test procedure. New JVM framing tests are run in CI; results must be verified for this commit. Prior 0.1.x test results are historical, and old Python tests expect deliberately unsupported RPC behavior.

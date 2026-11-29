@@ -1,3 +1,8 @@
+# Android GSM Gateway — 0.2.0 LPC lab
+
+See [LPC laboratory instructions](docs/LPC-LAB.md). Android 11+, local-only PAL subset and LPC TLS framing. No real calls/SMS yet.
+
+## Prior transport probe documentation
 # Android GSM Gateway — 0.1.1 PAL transport probe
 
 Independent offline-first lab project. The intended production server runs inside Android; the App Store Brekeke Phone remains unmodified. This is NOT a SIP registrar, compatible PBX, or working call/SMS gateway. No commercial server or vendor license bypass.
