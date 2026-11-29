@@ -1,3 +1,7 @@
+# Android GSM Gateway — 0.4.4 log export
+
+See [log export instructions](docs/LOG-EXPORT.md).
+
 # Android GSM Gateway — 0.4.3 audio negotiation lab
 
 See [test instructions](docs/AUDIO-NEGOTIATION.md).

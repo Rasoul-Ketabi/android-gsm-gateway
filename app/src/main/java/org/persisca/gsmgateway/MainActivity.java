@@ -20,10 +20,14 @@ public final class MainActivity extends Activity {
     private Uri p12; private PalProbe probe; private LpcServer lpc; private boolean starting, destroyed;
     private final java.util.concurrent.ExecutorService io = java.util.concurrent.Executors.newSingleThreadExecutor();
     private final ArrayDeque<String> lines = new ArrayDeque<>();
+    private DiagnosticJournal journal;
+    private final java.util.concurrent.ExecutorService exportIo=java.util.concurrent.Executors.newSingleThreadExecutor();
+    private static final int EXPORT_LOG=31;
+    private boolean journalWarning;
     @Override public void onCreate(Bundle b) {
-        super.onCreate(b); vault=new SettingsVault(this); getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        super.onCreate(b); journal=new DiagnosticJournal(getFilesDir(),512*1024);vault=new SettingsVault(this); getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         ScrollView scroll = new ScrollView(this); LinearLayout root = new LinearLayout(this); root.setOrientation(1); root.setPadding(24,48,24,32); scroll.addView(root); setContentView(scroll);
-        TextView title=new TextView(this); title.setText("GSM Gateway Lab / 0.4.2\nPAL + LPC + WebRTC audio diagnostics"); title.setTextSize(22); root.addView(title);
+        TextView title=new TextView(this); title.setText("GSM Gateway Lab / 0.4.4\nPAL + LPC + Audio negotiation + log export"); title.setTextSize(22); root.addView(title);
         ip=field(root,"Private LAN IPv4",vault.prefs.getString("ip",localIp()),InputType.TYPE_CLASS_TEXT); port=field(root,"WSS port",vault.prefs.getString("port","8443"),InputType.TYPE_CLASS_NUMBER);
         hostname=field(root,"Optional stable LAN DNS hostname (see README)",vault.prefs.getString("hostname",""),InputType.TYPE_CLASS_TEXT);
         ssid=field(root,"Exact iPhone Wi-Fi SSID (case sensitive)",vault.prefs.getString("ssid",""),InputType.TYPE_CLASS_TEXT);
@@ -51,7 +55,10 @@ public final class MainActivity extends Activity {
         Button dial=new Button(this);dial.setText("CALL REGISTERED IPHONE (audio)");root.addView(dial);dial.setOnClickListener(v->audioAction(false));
         Button end=new Button(this);end.setText("END / REJECT AUDIO CALL");root.addView(end);end.setOnClickListener(v->{PalProbe p=probe;if(p!=null)io.execute(()->{try{if(!p.hangupAudio())addLog("No active audio call");}catch(Exception e){addLog("Hangup failed");}});});
         Button copy=new Button(this);copy.setText("COPY DIAGNOSTIC LOG");root.addView(copy);copy.setOnClickListener(v->{android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);cm.setPrimaryClip(android.content.ClipData.newPlainText("Gateway diagnostics",logs.getText()));});
+        Button export=new Button(this);export.setText("EXPORT DIAGNOSTIC LOG (.TXT)");root.addView(export);export.setOnClickListener(v->chooseLogDestination());
+        Button clear=new Button(this);clear.setText("CLEAR DIAGNOSTIC HISTORY");root.addView(clear);clear.setOnClickListener(v->new android.app.AlertDialog.Builder(this).setMessage("Delete private diagnostic history? Previously exported files are not deleted.").setNegativeButton("Cancel",null).setPositiveButton("Clear",(d,w)->{try{journal.clear();lines.clear();logs.setText("");addLog("Diagnostic history cleared");}catch(java.io.IOException e){addLog("Could not clear diagnostic history");}}).show());
         logs=new TextView(this);logs.setTextIsSelectable(true);root.addView(logs);
+        addLog("App session started: version 0.4.4; Android SDK "+android.os.Build.VERSION.SDK_INT+"; ABI "+android.os.Build.SUPPORTED_ABIS[0]);
         reportPreviousExit();
         if(p12==null&&!savedUri.isEmpty())addLog("Saved certificate access unavailable: select the file again");
         if(!vault.prefs.contains("accountPassword"))saveSettings(false);
@@ -100,8 +107,27 @@ public final class MainActivity extends Activity {
     }
     @Override public void onRequestPermissionsResult(int r,String[] p,int[] g){super.onRequestPermissionsResult(r,p,g);if(r==24&&checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)==android.content.pm.PackageManager.PERMISSION_GRANTED)detectSsid();if(r==25){requestingMic=false;addLog(checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)==android.content.pm.PackageManager.PERMISSION_GRANTED?"Microphone granted; tap audio action again":"Microphone permission denied");}}
     private String localIp(){try{for(NetworkInterface n:Collections.list(NetworkInterface.getNetworkInterfaces()))for(InetAddress a:Collections.list(n.getInetAddresses()))if(a instanceof Inet4Address && a.isSiteLocalAddress() && !a.isLoopbackAddress())return a.getHostAddress();}catch(Exception ignored){}return "";}
-    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==10 && result==RESULT_OK && data!=null){p12=data.getData();if(p12==null)return;try{getContentResolver().takePersistableUriPermission(p12,Intent.FLAG_GRANT_READ_URI_PERMISSION);}catch(SecurityException e){addLog("File provider does not allow persistent access; reselect after restart");}cert.setText("TLS identity selected");saveSettings(false);}}
-    private void addLog(String text){runOnUiThread(()->{if(destroyed)return;lines.addLast(text);while(lines.size()>240)lines.removeFirst();logs.setText(String.join("\n",lines));});}
+    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==EXPORT_LOG){if(result==RESULT_OK&&data!=null&&data.getData()!=null)writeDiagnosticLog(data.getData());return;}if(request==10 && result==RESULT_OK && data!=null){p12=data.getData();if(p12==null)return;try{getContentResolver().takePersistableUriPermission(p12,Intent.FLAG_GRANT_READ_URI_PERMISSION);}catch(SecurityException e){addLog("File provider does not allow persistent access; reselect after restart");}cert.setText("TLS identity selected");saveSettings(false);}}
+    private void chooseLogDestination(){
+        Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("text/plain");
+        i.putExtra(Intent.EXTRA_TITLE,"GSM-Gateway-0.4.4-"+new java.text.SimpleDateFormat("yyyyMMdd-HHmmss",Locale.ROOT).format(new Date())+".txt");
+        try{startActivityForResult(i,EXPORT_LOG);}catch(android.content.ActivityNotFoundException e){addLog("No document picker installed; use Copy Diagnostic Log");}
+    }
+    private void writeDiagnosticLog(Uri uri){
+        exportIo.execute(()->{
+            try(java.io.OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
+                if(out==null)throw new java.io.IOException("No output stream");
+                journal.exportTo(out);
+                runOnUiThread(()->{if(!destroyed)Toast.makeText(this,"Diagnostic log saved",Toast.LENGTH_LONG).show();});
+            }catch(Exception e){addLog("Diagnostic export failed: "+e.getClass().getSimpleName());}
+        });
+    }
+    private void addLog(String text){
+        String entry;
+        try{entry=journal.append(text);}catch(Exception e){entry=DiagnosticJournal.safeLine(text);if(!journalWarning){journalWarning=true;android.util.Log.w("GsmGateway","Private diagnostic write failed");}}
+        final String display=entry;
+        runOnUiThread(()->{if(destroyed)return;lines.addLast(display);while(lines.size()>240)lines.removeFirst();logs.setText(String.join("\n",lines));});
+    }
     private void startProbe(){
         if(starting||probe!=null)return;if(p12==null){addLog("Select a TLS identity first");return;}
         String host=ip.getText().toString().trim(), ps=port.getText().toString(), u=user.getText().toString(),pw=pass.getText().toString();char[] key=p12pass.getText().toString().toCharArray(); Uri uri=p12; String wifi=ssid.getText().toString().trim(); String lp=lpcPort.getText().toString(); String dns=hostname.getText().toString().trim().toLowerCase(Locale.ROOT);
@@ -171,5 +197,5 @@ public final class MainActivity extends Activity {
     private void stopProbe(){PalProbe old=probe;LpcServer oldLpc=lpc;probe=null;lpc=null;stop.setEnabled(false);if(old!=null)io.execute(()->{try{old.shutdownMedia();if(oldLpc!=null)oldLpc.close();old.stop(1000);}catch(Exception ignored){}runOnUiThread(()->{if(!destroyed)start.setEnabled(true);});});}
     @Override protected void onStop(){super.onStop();saveSettings(false);PalProbe p=probe;if(p!=null&&!isChangingConfigurations()&&!requestingMic&&!io.isShutdown())io.execute(()->{try{p.hangupAudio();}catch(Exception ignored){}});}
     @Override public void onConfigurationChanged(android.content.res.Configuration config){super.onConfigurationChanged(config);addLog("Screen configuration changed; gateway retained");}
-    @Override protected void onDestroy(){destroyed=true;stopProbe();io.shutdown();super.onDestroy();}
+    @Override protected void onDestroy(){destroyed=true;stopProbe();io.shutdown();exportIo.shutdown();super.onDestroy();}
 }
