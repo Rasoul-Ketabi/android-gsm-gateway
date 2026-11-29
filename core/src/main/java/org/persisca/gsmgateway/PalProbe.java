@@ -72,5 +72,5 @@ public final class PalProbe extends WebSocketServer {
     }
     @Override public void onMessage(WebSocket c,java.nio.ByteBuffer b) { c.close(1003,"Text only"); }
     @Override public void onClose(WebSocket c,int code,String reason,boolean remote) { authenticated.remove(c); log.accept("WebSocket closed: "+code); }
-    @Override public void onError(WebSocket c,Exception e) { log.accept("Transport error: "+e.getClass().getSimpleName()); }
+    @Override public void onError(WebSocket c,Exception e) { log.accept("Transport error: "+e.getClass().getSimpleName()); if(e instanceof java.net.BindException)log.accept("Bind failed: verify current LAN IPv4 and choose an unused port, e.g. 8444."); }
 }

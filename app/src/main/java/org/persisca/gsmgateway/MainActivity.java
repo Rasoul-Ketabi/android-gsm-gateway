@@ -22,7 +22,7 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle b) {
         super.onCreate(b); getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         ScrollView scroll = new ScrollView(this); LinearLayout root = new LinearLayout(this); root.setOrientation(1); root.setPadding(24,48,24,32); scroll.addView(root); setContentView(scroll);
-        TextView title=new TextView(this); title.setText("GSM Gateway Lab / 0.1.0\nBrekeke PAL transport probe only"); title.setTextSize(22); root.addView(title);
+        TextView title=new TextView(this); title.setText("GSM Gateway Lab / 0.1.1\nBrekeke PAL transport probe only"); title.setTextSize(22); root.addView(title);
         ip=field(root,"Private LAN IPv4",localIp(),InputType.TYPE_CLASS_TEXT); port=field(root,"WSS port","8443",InputType.TYPE_CLASS_NUMBER);
         user=field(root,"Test extension","1001",InputType.TYPE_CLASS_TEXT);
         byte[] random = new byte[16]; new SecureRandom().nextBytes(random); StringBuilder s=new StringBuilder(); for(byte x:random)s.append(String.format(Locale.ROOT,"%02x",x & 255));
@@ -44,13 +44,45 @@ public final class MainActivity extends Activity {
         if(starting||probe!=null)return;if(p12==null){addLog("Select a TLS identity first");return;}
         String host=ip.getText().toString().trim(), ps=port.getText().toString(), u=user.getText().toString(),pw=pass.getText().toString();char[] key=p12pass.getText().toString().toCharArray(); Uri uri=p12;
         starting=true;start.setEnabled(false);
-        io.execute(()->{PalProbe candidate=null;try{
-            if(!host.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}"))throw new IllegalArgumentException();
-            InetAddress a=InetAddress.getByName(host);if(!a.isSiteLocalAddress()||NetworkInterface.getByInetAddress(a)==null)throw new IllegalArgumentException();
-            int p=Integer.parseInt(ps);if(p<1024||p>65535)throw new IllegalArgumentException();
-            try(InputStream in=getContentResolver().openInputStream(uri)){candidate=new PalProbe(new InetSocketAddress(a,p),PalProbe.tls(in,key),u,pw,this::addLog);}
-            PalProbe ready=candidate;runOnUiThread(()->{starting=false;if(destroyed)return;probe=ready;ready.start();stop.setEnabled(true);});
-        }catch(Exception e){addLog("Start failed: "+e.getClass().getSimpleName());runOnUiThread(()->{starting=false;if(!destroyed)start.setEnabled(true);});}finally{Arrays.fill(key,'\0');}});
+        io.execute(()->{
+            String stage="LAN IPv4 validation";
+            try {
+                if(!host.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}"))throw new IllegalArgumentException("Enter a numeric IPv4 address");
+                InetAddress a=InetAddress.getByName(host);
+                if(!(a instanceof Inet4Address)||!a.isSiteLocalAddress())throw new IllegalArgumentException("Private LAN IPv4 required");
+                // Do not rely on Android's potentially filtered NetworkInterface enumeration.
+                // The OS still requires this exact private address to be assigned for bind.
+                stage="Port validation";
+                int p=Integer.parseInt(ps.trim());
+                if(p<1024||p>65535)throw new IllegalArgumentException("Port must be 1024-65535");
+                stage="Account validation";
+                if(u.trim().isEmpty()||pw.length()<12)throw new IllegalArgumentException("Nonempty user and 12+ character account password required");
+                stage="Opening PKCS#12";
+                javax.net.ssl.SSLContext tls;
+                try(InputStream in=getContentResolver().openInputStream(uri)){
+                    if(in==null)throw new java.io.IOException("No certificate stream");
+                    stage="Loading PKCS#12 / TLS";
+                    tls=PalProbe.tls(in,key);
+                }
+                addLog("TLS identity loaded successfully");
+                stage="Creating WSS listener";
+                PalProbe ready=new PalProbe(new InetSocketAddress(a,p),tls,u,pw,this::addLog);
+                addLog("Binding private IPv4 "+a.getHostAddress()+":"+p);
+                runOnUiThread(()->{
+                    starting=false;if(destroyed)return;
+                    try{probe=ready;ready.start();stop.setEnabled(true);}
+                    catch(RuntimeException e){probe=null;addLog("WSS thread start failed: "+e.getClass().getSimpleName());start.setEnabled(true);}
+                });
+            }catch(Exception e){
+                addLog("Start failed at "+stage+": "+e.getClass().getSimpleName());
+                if(stage.equals("LAN IPv4 validation"))addLog("Check current Wi-Fi IPv4 (192.168.x.x, 10.x.x.x or 172.16-31.x.x).");
+                if(stage.equals("Port validation"))addLog("Use port 1024-65535, e.g. 8443.");
+                if(stage.equals("Account validation"))addLog("Use a nonempty extension and account password of at least 12 characters.");
+                if(stage.contains("PKCS#12"))addLog("Select the .p12 file (not .cer) and enter its own password.");
+                if(stage.equals("Creating WSS listener"))addLog("WSS initialization rejected; report this stage.");
+                runOnUiThread(()->{starting=false;if(!destroyed)start.setEnabled(true);});
+            }finally{Arrays.fill(key,'\0');}
+        });
     }
     private void stopProbe(){PalProbe old=probe;probe=null;stop.setEnabled(false);if(old!=null)io.execute(()->{try{old.stop(1000);}catch(Exception ignored){}runOnUiThread(()->{if(!destroyed)start.setEnabled(true);});});}
     @Override protected void onDestroy(){destroyed=true;stopProbe();io.shutdown();super.onDestroy();}

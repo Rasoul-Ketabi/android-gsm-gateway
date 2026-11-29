@@ -1,4 +1,4 @@
-# Android GSM Gateway — 0.1.0 PAL transport probe
+# Android GSM Gateway — 0.1.1 PAL transport probe
 
 Independent offline-first lab project. The intended production server runs inside Android; the App Store Brekeke Phone remains unmodified. This is NOT a SIP registrar, compatible PBX, or working call/SMS gateway. No commercial server or vendor license bypass.
 
@@ -27,3 +27,6 @@ References:
 - https://github.com/brekekesoftware/brekekephone
 
 Diagnostic only. Not hardened for public networks. Never expose the port to the Internet or reuse production passwords.
+
+## 0.1.1 diagnostic fix
+Removed the redundant Android network-interface lookup before binding to the exact private IPv4; the kernel still validates address ownership. Added stage-specific sanitized startup errors. Keep the same test certificates if still valid and the LAN IP is unchanged. Android runtime retest pending.
