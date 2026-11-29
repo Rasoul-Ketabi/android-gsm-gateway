@@ -1,0 +1,121 @@
+package org.persisca.gsmgateway;
+
+import android.app.*;
+import android.content.*;
+import android.os.*;
+import android.net.wifi.WifiManager;
+import android.content.pm.ServiceInfo;
+import java.net.*;
+import java.io.*;
+import java.util.*;
+import java.util.concurrent.*;
+import javax.jmdns.*;
+
+public final class GatewayService extends Service {
+    static final String START="org.persisca.gsmgateway.START",STOP="org.persisca.gsmgateway.STOP";
+    private static final String CHANNEL="gateway-running";
+    static volatile GatewayService current;
+    static volatile String status="Stopped",address="",endpoint="";
+    static volatile boolean running,stopping,registered;
+    private final Handler main=new Handler(Looper.getMainLooper());
+    private final ExecutorService io=Executors.newSingleThreadExecutor();
+    private volatile boolean ending,busy;
+    private GatewayConfig cfg;private PalProbe.Identity identity;
+    private volatile PalProbe pal;private LpcServer lpc;private JmDNS mdns;private WifiManager.MulticastLock multicast;private PowerManager.WakeLock wake;
+    private InetAddress bound;private CellularController cellular;
+    private final Runnable tick=new Runnable(){public void run(){if(ending)return;if(!busy){busy=true;io.execute(()->{try{reconcile();}catch(Exception e){log("Network/listener error: "+e.getClass().getSimpleName());state("Waiting for LAN / retrying");}finally{busy=false;}});}main.postDelayed(this,4000);}};
+    @Override public IBinder onBind(Intent i){return null;}
+    @Override public void onCreate(){super.onCreate();current=this;cellular=new CellularController(this,this::log);}
+    @Override public int onStartCommand(Intent i,int flags,int id){
+        if(i!=null&&STOP.equals(i.getAction())){stopRequested();return START_NOT_STICKY;}
+        if(running||stopping)return START_NOT_STICKY;
+        try{
+            NotificationManager nm=getSystemService(NotificationManager.class);nm.createNotificationChannel(new NotificationChannel(CHANNEL,"Gateway running",NotificationManager.IMPORTANCE_LOW));
+            startForeground(6200,notification("Starting…"),ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE|(checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)==android.content.pm.PackageManager.PERMISSION_GRANTED?ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE:0));
+        }catch(Exception e){log("Foreground service start denied: "+e.getClass().getSimpleName());stopSelf();return START_NOT_STICKY;}
+        running=true;stopping=false;ending=false;state("Starting");busy=true;
+        io.execute(()->{
+            try{
+                cfg=GatewayConfig.load(this);
+                if(cfg.cellular&&(!CellularController.roleHeld(this)||checkSelfPermission(android.Manifest.permission.CALL_PHONE)!=android.content.pm.PackageManager.PERMISSION_GRANTED||checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE)!=android.content.pm.PackageManager.PERMISSION_GRANTED))throw new IllegalStateException("Phone role and permissions required");
+                if(cfg.backend==2&&cfg.cellular&&(!Build.DEVICE.equalsIgnoreCase("j7velte")||Build.VERSION.SDK_INT>32))throw new IllegalStateException("Exynos requires J7 Core Android 11–12");
+                if(ending)return;
+                char[] pw=cfg.certificatePassword.toCharArray();
+                try(InputStream in=cfg.generated?new FileInputStream(LocalIdentity.p12(this)):getContentResolver().openInputStream(android.net.Uri.parse(cfg.certificateUri))){
+                    if(in==null)throw new IOException("TLS identity unavailable");identity=PalProbe.identity(in,pw);
+                }finally{Arrays.fill(pw,'\0');}
+                if(!cfg.host.isEmpty()&&!identity.matchesHost(cfg.host))throw new IllegalArgumentException("TLS certificate does not match hostname");
+                endpoint=cfg.host.isEmpty()?cfg.ip:cfg.host;
+                wake=getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"gsmgateway:running");wake.setReferenceCounted(false);wake.acquire();
+                log("Gateway foreground service started; audio backend="+cfg.backend+" automatic LAN="+cfg.automatic);
+                if(!ending)reconcile();
+                main.post(()->{if(!ending)main.postDelayed(tick,4000);});
+            }catch(Exception e){log("Gateway start failed: "+e.getClass().getSimpleName()+" ("+safeReason(e)+")");state("Setup incomplete");main.post(this::stopRequested);}
+            finally{busy=false;}
+        });return START_NOT_STICKY;
+    }
+    private static String safeReason(Exception e){String m=e.getMessage();return m!=null&&Arrays.asList("Account or ports invalid","Invalid local hostname","Automatic LAN requires a stable hostname and matching TLS certificate","Select or generate TLS identity","Enter known iPhone Wi-Fi names","Phone role and permissions required","Exynos requires J7 Core Android 11–12","TLS certificate does not match hostname").contains(m)?m:"check setup and certificate";}
+    private Notification notification(String s){
+        Intent open=new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP|Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent pi=PendingIntent.getActivity(this,0,open,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
+        PendingIntent stop=PendingIntent.getService(this,1,new Intent(this,GatewayService.class).setAction(STOP),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
+        return new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.stat_sys_phone_call).setContentTitle("GSM Gateway").setContentText(s).setContentIntent(pi).setOngoing(true).setOnlyAlertOnce(true).addAction(new Notification.Action.Builder(null,"Stop gateway",stop).build()).build();
+    }
+    private void state(String s){status=s;main.post(()->{if(!ending&&running)getSystemService(NotificationManager.class).notify(6200,notification(s));});}
+    private void log(String s){GatewayLog.add(this,s);if("SIP REGISTER acknowledged".equals(s))registered=true;else if(s.startsWith("SIP account unregistered")||s.startsWith("SIP session closed")){PalProbe p=pal;registered=p!=null&&p.hasMainRegistration();}}
+    private void mainSync(Runnable r)throws Exception{
+        if(Looper.myLooper()==Looper.getMainLooper()){r.run();return;}
+        CountDownLatch l=new CountDownLatch(1);main.post(()->{try{r.run();}finally{l.countDown();}});if(!l.await(3,TimeUnit.SECONDS))throw new IOException("Main thread unavailable");
+    }
+    private void reconcile()throws Exception{
+        if(ending||cfg==null||identity==null)return;
+        InetAddress a=LanSelector.choose(this,cfg);
+        if(Objects.equals(a,bound)&&pal!=null){
+            registered=pal.hasMainRegistration();
+            if(mdns!=null&&!mdns.getHostName().equalsIgnoreCase(cfg.host+".")){state("Hostname conflict — reconnect or use manual LAN DNS");}
+            return;
+        }
+        if(pal!=null||bound!=null){log("LAN address changed; closing old listeners");releaseListeners();}
+        if(a==null){address="";state("Waiting for Wi-Fi / hotspot");return;}
+        LpcServer nextLpc=null;PalProbe nextPal=null;
+        try{
+            nextLpc=new LpcServer(a,cfg.lpcPort,identity.tls,this::log);
+            nextPal=new PalProbe(new InetSocketAddress(a,cfg.port),identity.tls,cfg.user,cfg.password,cfg.wifi,identity.spki,nextLpc,this::log);
+            nextPal.setAdvertisedHost(cfg.host);byte[] key=new SettingsVault(this).sipSecret();try{nextPal.configureGrantKey(key);}finally{Arrays.fill(key,(byte)0);}
+            nextPal.configureMedia(()->new RtcLab(getApplicationContext(),this::log,cfg.source,cfg.rate));
+            if(cfg.cellular)nextPal.configureGsm(cellular,()->new RtcLab(getApplicationContext(),this::log,cfg.source,cfg.rate,true,cfg.backend!=0,cfg.backend==2));
+            if(ending){nextLpc.close();nextPal.shutdownMedia();return;}
+            lpc=nextLpc;pal=nextPal;bound=a;address=a.getHostAddress();registered=false;
+            nextLpc.start();nextPal.start();final PalProbe active=nextPal;
+            mainSync(()->{if(!ending&&cfg.cellular)cellular.enable(active);});
+            if(cfg.host.endsWith(".local")){
+                try{
+                    WifiManager wifi=getApplicationContext().getSystemService(WIFI_SERVICE);
+                    if(wifi!=null){multicast=wifi.createMulticastLock("gsmgateway-mdns");multicast.setReferenceCounted(false);multicast.acquire();}
+                    String label=cfg.host.substring(0,cfg.host.length()-6);
+                    mdns=JmDNS.create(a,label);
+                    mdns.registerService(ServiceInfoCreate(label,cfg.port));
+                    if(!mdns.getHostName().equalsIgnoreCase(cfg.host+"."))throw new IOException("mDNS hostname conflict");
+                    log("Stable local DNS advertised");
+                }catch(Exception e){log("mDNS advertisement unavailable: "+e.getClass().getSimpleName());state("LAN active; local DNS not verified");return;}
+            }
+            state("Listening on local network");log("Gateway listeners bound to current LAN");
+        }catch(Exception e){if(nextLpc!=null)nextLpc.close();if(nextPal!=null){nextPal.shutdownMedia();try{nextPal.stop(500);}catch(Exception ignored){}}releaseListeners();throw e;}
+    }
+    private static javax.jmdns.ServiceInfo ServiceInfoCreate(String label,int port){return javax.jmdns.ServiceInfo.create("_gsmgateway._tcp.local.",label,port,"GSM Gateway");}
+    private void releaseListeners(){
+        try{mainSync(()->cellular.disable());}catch(Exception ignored){}
+        PalProbe old=pal;LpcServer lp=lpc;pal=null;lpc=null;bound=null;address="";registered=false;
+        if(old!=null){try{old.shutdownMedia();}catch(Exception ignored){}try{old.stop(1000);}catch(Exception ignored){}}
+        if(lp!=null)lp.close();
+        if(mdns!=null){try{mdns.close();}catch(Exception ignored){}mdns=null;}
+        if(multicast!=null){try{multicast.release();}catch(Exception ignored){}multicast=null;}
+    }
+    private void stopRequested(){
+        if(ending)return;ending=true;stopping=true;status="Stopping";main.removeCallbacks(tick);
+        io.execute(()->{releaseListeners();if(wake!=null&&wake.isHeld())wake.release();main.post(()->{running=false;stopping=false;status="Stopped";endpoint="";stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();});});
+    }
+    @Override public void onDestroy(){main.removeCallbacks(tick);if(!ending){ending=true;stopping=true;io.execute(()->{releaseListeners();if(wake!=null&&wake.isHeld())wake.release();running=false;stopping=false;status="Stopped";endpoint="";});}if(current==this)current=null;io.shutdown();super.onDestroy();}
+    static void audioAction(int action){GatewayService s=current;if(s==null||s.ending)return;s.io.execute(()->{PalProbe p=s.pal;if(p==null)return;try{boolean ok=action==0?p.answerAudio():action==1?p.dialAudio():p.hangupAudio();if(!ok)s.log("No eligible lab call");}catch(Exception e){s.log("Lab call action failed");}});}
+    static void testPush(boolean call){GatewayService s=current;if(s==null||s.ending)return;s.io.execute(()->{PalProbe p=s.pal;if(p==null)return;try{if(!p.sendTest(call))s.log("No authorized LPC device or pending test");}catch(Exception e){s.log("Push test failed");}});}
+}

@@ -18,8 +18,9 @@ import org.java_websocket.server.WebSocketServer;
 /** Independent, authenticated PAL subset for the local push feasibility test. */
 public final class PalProbe extends WebSocketServer {
     public static final class Identity {
-        public final SSLContext tls; public final String spki;
-        Identity(SSLContext t,String h){tls=t;spki=h;}
+        public final SSLContext tls; public final String spki; private final java.security.cert.X509Certificate certificate;
+        Identity(SSLContext t,String h,java.security.cert.X509Certificate c){tls=t;spki=h;certificate=c;}
+        public boolean matchesHost(String host)throws Exception{Collection<List<?>> names=certificate.getSubjectAlternativeNames();if(names!=null)for(List<?> n:names)if(n.size()>=2&&Integer.valueOf(2).equals(n.get(0))&&host.equalsIgnoreCase(String.valueOf(n.get(1))))return true;return false;}
     }
     private final byte[] password;
     private final String user, ssid, spki;
@@ -50,7 +51,7 @@ public final class PalProbe extends WebSocketServer {
         java.security.cert.X509Certificate cert=(java.security.cert.X509Certificate)ks.getCertificate(alias);cert.checkValidity();
         String hash=Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(cert.getPublicKey().getEncoded()));
         KeyManagerFactory km=KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());km.init(ks,pass);
-        SSLContext ctx=SSLContext.getInstance("TLS");ctx.init(km.getKeyManagers(),null,new SecureRandom());return new Identity(ctx,hash);
+        SSLContext ctx=SSLContext.getInstance("TLS");ctx.init(km.getKeyManagers(),null,new SecureRandom());return new Identity(ctx,hash,cert);
     }
     public static SSLContext tls(InputStream in,char[] pass)throws Exception{return identity(in,pass).tls;}
     private static Map<String,String> query(String target)throws Exception{
@@ -172,6 +173,7 @@ public final class PalProbe extends WebSocketServer {
     public void cellularState(String id,int state){sip.gsmState(id,state);}
     public boolean cellularIncoming(String id,String caller){return sip.gsmIncoming(id,caller);}
     public boolean hangupLabOnly(){return sip.labHangup();}
+    public boolean hasMainRegistration(){return sip.hasMainRegistration();}
     public boolean answerAudio(){return sip.answer();}
     public boolean dialAudio(){return sip.dial();}
     public boolean hangupAudio(){return sip.hangup();}

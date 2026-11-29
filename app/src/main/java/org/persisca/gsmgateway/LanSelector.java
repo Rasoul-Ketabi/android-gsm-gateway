@@ -1,0 +1,30 @@
+package org.persisca.gsmgateway;
+import android.content.Context;
+import android.net.*;
+import java.net.*;
+import java.util.*;
+
+final class LanSelector {
+    private static boolean usable(InetAddress a){return a instanceof Inet4Address&&a.isSiteLocalAddress()&&!a.isLoopbackAddress();}
+    private static boolean lanInterface(String name){return name.matches("(?i)(wlan|swlan|ap|softap|wifi|eth|rndis|usb)[0-9._-]*");}
+    static InetAddress choose(Context c,GatewayConfig cfg)throws Exception{
+        if(!cfg.automatic){if(!cfg.ip.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}"))throw new IllegalArgumentException("Numeric IPv4 required");InetAddress a=InetAddress.getByName(cfg.ip);if(!usable(a))throw new IllegalArgumentException("Private LAN IPv4 required");return a;}
+        ConnectivityManager cm=c.getSystemService(ConnectivityManager.class);
+        // Prefer a real Wi-Fi link even if mobile data is the default internet route.
+        if(cm!=null)for(Network n:cm.getAllNetworks()){
+            NetworkCapabilities caps=cm.getNetworkCapabilities(n);LinkProperties lp=cm.getLinkProperties(n);
+            if(caps==null||lp==null||caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)||!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))continue;
+            for(LinkAddress la:lp.getLinkAddresses())if(usable(la.getAddress()))return la.getAddress();
+        }
+        // Hotspot AP is not necessarily a ConnectivityManager Network on Android 11.
+        // Never select cellular/VPN interfaces merely because they have a private address.
+        ArrayList<InetAddress> candidates=new ArrayList<>();
+        Enumeration<NetworkInterface> all=NetworkInterface.getNetworkInterfaces();if(all!=null)while(all.hasMoreElements()){
+            NetworkInterface n=all.nextElement();if(!lanInterface(n.getName())||!n.isUp()||n.isLoopback())continue;
+            for(InetAddress a:Collections.list(n.getInetAddresses()))if(usable(a))candidates.add(a);
+        }
+        if(candidates.size()==1)return candidates.get(0);
+        // Ambiguous simultaneous AP/Ethernet: require explicit choice, don't bind all interfaces.
+        return null;
+    }
+}
