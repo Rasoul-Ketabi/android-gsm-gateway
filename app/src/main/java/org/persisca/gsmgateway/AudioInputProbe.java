@@ -12,9 +12,9 @@ final class AudioInputProbe {
    if(Thread.currentThread().isInterrupted())throw new IllegalStateException("Audio probe cancelled");
    if(test(source,rate,log))return new Choice(source,rate);
   }}
-  throw new IllegalStateException("No usable AudioRecord input profile");
+  return null;
  }
- private static boolean test(int source,int rate,Consumer<String> log){
+ static boolean test(int source,int rate,Consumer<String> log){
   AudioRecord record=null;String p="Audio probe source="+source+" rate="+rate;
   try{
    int min=AudioRecord.getMinBufferSize(rate,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);

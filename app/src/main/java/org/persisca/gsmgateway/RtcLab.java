@@ -20,6 +20,12 @@ final class RtcLab implements LabMedia {
     private final CrashTrace trace;
     private final int inputSource,forcedRate;
     private int selectedSource,selectedRate;
+    private void startWithProfile(boolean offerer,Result cb,Runnable next,AudioInputProbe.Choice choice){
+        if(closed)return;
+        selectedSource=choice==null?inputSource:choice.source;selectedRate=choice==null?forcedRate:choice.rate;
+        log.accept(choice==null?"Audio input preflight failed; continuing lab call with requested source and "+(selectedRate==0?"platform default rate":selectedRate+" Hz")+"; TX may be unavailable":"Selected audio input source="+selectedSource+" rate="+selectedRate);
+        try{prepare(offerer);next.run();}catch(Throwable e){log.accept("Audio setup failed: "+e.getClass().getSimpleName());cb.failed();}
+    }
     private final java.util.concurrent.ExecutorService inputWorker=java.util.concurrent.Executors.newSingleThreadExecutor();
     private final AtomicLong capturedSamples=new AtomicLong(),capturePeak=new AtomicLong();
     private long previousTx,previousRx,previousSamples;
@@ -68,8 +74,8 @@ final class RtcLab implements LabMedia {
             configureRoute();step("probe compatible input rate");
             inputWorker.execute(()->{try{
                 AudioInputProbe.Choice choice=AudioInputProbe.choose(inputSource,forcedRate,log);
-                main.post(()->{if(closed)return;selectedSource=choice.source;selectedRate=choice.rate;log.accept("Selected audio input source="+selectedSource+" rate="+selectedRate);try{prepare(offerer);next.run();}catch(Throwable e){log.accept("Audio setup failed: "+e.getClass().getSimpleName());cb.failed();}});
-            }catch(Throwable e){main.post(()->{if(!closed){log.accept("No compatible input profile: "+e.getClass().getSimpleName());cb.failed();}});}});
+                main.post(()->startWithProfile(offerer,cb,next,choice));
+            }catch(Exception e){main.post(()->{if(!closed){log.accept("Audio input preflight error: "+e.getClass().getSimpleName());startWithProfile(offerer,cb,next,null);}});}});
         }catch(Throwable e){if(!closed)cb.failed();}});
     }
     private void prepare(boolean offerer){
@@ -80,16 +86,16 @@ final class RtcLab implements LabMedia {
         step("configure Android audio route");
         configureRoute();
         step("create Java audio device module");
-        adm=JavaAudioDeviceModule.builder(context)
-            .setAudioSource(selectedSource)
-            .setInputSampleRate(selectedRate)
+        JavaAudioDeviceModule.Builder builder=JavaAudioDeviceModule.builder(context).setAudioSource(selectedSource);
+        if(selectedRate>0)builder.setInputSampleRate(selectedRate);
+        adm=builder
             .setUseHardwareAcousticEchoCanceler(false).setUseHardwareNoiseSuppressor(false)
             .setSamplesReadyCallback(samples->{
                 byte[] b=samples.getData();long peak=0;for(int i=0;i+1<b.length;i+=2){int sample=(short)((b[i]&255)|(b[i+1]<<8));peak=Math.max(peak,Math.abs(sample));}
                 capturedSamples.addAndGet(b.length/2);final long max=peak;capturePeak.getAndUpdate(x->Math.max(x,max));
             })
             .setAudioRecordStateCallback(new JavaAudioDeviceModule.AudioRecordStateCallback(){
-                public void onWebRtcAudioRecordStart(){log.accept("Android microphone STARTED source="+selectedSource+" rate="+selectedRate);}
+                public void onWebRtcAudioRecordStart(){log.accept("Android microphone STARTED source="+selectedSource+" rate="+(selectedRate==0?"platform default":Integer.toString(selectedRate)));}
                 public void onWebRtcAudioRecordStop(){log.accept("Android microphone STOPPED");}
             })
             .setAudioTrackStateCallback(new JavaAudioDeviceModule.AudioTrackStateCallback(){
