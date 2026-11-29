@@ -19,6 +19,7 @@ final class RtcLab implements LabMedia {
     private final Consumer<String> log;
     private final CrashTrace trace;
     private final int inputSource,forcedRate;
+    private final boolean controlOnly;
     private int selectedSource,selectedRate;
     private void startWithProfile(boolean offerer,Result cb,Runnable next,AudioInputProbe.Choice choice){
         if(closed)return;
@@ -62,7 +63,8 @@ final class RtcLab implements LabMedia {
     private Result gathering;
     private final Runnable timeout=this::onGatheringTimeout;
     private void onGatheringTimeout(){if(gathering!=null){Result r=gathering;gathering=null;log.accept("WebRTC ICE gathering timeout");r.failed();}}
-    RtcLab(Context c,Consumer<String> logger,int input,int rate){context=c.getApplicationContext();log=logger;trace=new CrashTrace(context);inputSource=input;forcedRate=rate;}
+    RtcLab(Context c,Consumer<String> logger,int input,int rate){this(c,logger,input,rate,false);}
+    RtcLab(Context c,Consumer<String> logger,int input,int rate,boolean control){context=c.getApplicationContext();log=logger;trace=new CrashTrace(context);inputSource=input;forcedRate=rate;controlOnly=control;}
     private void configureRoute(){
         if(closed)throw new IllegalStateException();
         if(routeChanged)return;
@@ -71,6 +73,7 @@ final class RtcLab implements LabMedia {
     }
     private void probeThen(boolean offerer,Result cb,Runnable next){
         main.post(()->{try{
+            if(controlOnly){log.accept("GSM control-only: microphone and playout disabled");startWithProfile(offerer,cb,next,null);return;}
             configureRoute();step("probe compatible input rate");
             inputWorker.execute(()->{try{
                 AudioInputProbe.Choice choice=AudioInputProbe.choose(inputSource,forcedRate,log);
@@ -84,7 +87,7 @@ final class RtcLab implements LabMedia {
         step("initialize native WebRTC");
         synchronized(RtcLab.class){if(!initialized){PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context).createInitializationOptions());initialized=true;}}
         step("configure Android audio route");
-        configureRoute();
+        if(!controlOnly)configureRoute();
         step("create Java audio device module");
         JavaAudioDeviceModule.Builder builder=JavaAudioDeviceModule.builder(context).setAudioSource(selectedSource);
         if(selectedRate>0)builder.setInputSampleRate(selectedRate);
@@ -108,7 +111,7 @@ final class RtcLab implements LabMedia {
                 public void onWebRtcAudioRecordError(String e){log.accept("Android microphone RUNTIME ERROR: "+DiagnosticJournal.safeLine(e==null?"unknown":e));}
             })
             .createAudioDeviceModule();
-        adm.setMicrophoneMute(false);adm.setSpeakerMute(false);
+        adm.setMicrophoneMute(controlOnly);adm.setSpeakerMute(controlOnly);
         step("create peer connection factory");
         factory=PeerConnectionFactory.builder().setAudioDeviceModule(adm).createPeerConnectionFactory();
         PeerConnection.RTCConfiguration cfg=new PeerConnection.RTCConfiguration(Collections.emptyList());
@@ -133,10 +136,10 @@ final class RtcLab implements LabMedia {
         });
         if(pc==null)throw new IllegalStateException("PeerConnection creation failed");
         step("create audio source and track");
-        source=factory.createAudioSource(new MediaConstraints());track=factory.createAudioTrack("lab-audio",source);track.setEnabled(true);
+        source=factory.createAudioSource(new MediaConstraints());track=factory.createAudioTrack("lab-audio",source);track.setEnabled(!controlOnly);
         step("attach local audio track");
         if(offerer)pc.addTransceiver(track,new RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV,Collections.singletonList("lab-stream")));
-        pc.setAudioRecording(true);pc.setAudioPlayout(true);
+        pc.setAudioRecording(!controlOnly);pc.setAudioPlayout(!controlOnly);
         main.postDelayed(statsTask,5000);
         log.accept("WebRTC audio engine initialized; local ICE only");
     }

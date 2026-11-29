@@ -17,7 +17,17 @@ final class SipLab {
     private final Map<WebSocket,Map<String,Long>> registered=new ConcurrentHashMap<>();
     private final Consumer<String> log;
     private final Map<WebSocket,Map<String,String>> contacts=new ConcurrentHashMap<>();
-    private LabMedia.Factory mediaFactory;
+    private LabMedia.Factory mediaFactory,gsmMedia;
+    private GsmControl gsm;
+    synchronized void configureGsm(GsmControl g,LabMedia.Factory m){gsm=g;gsmMedia=m;}
+    synchronized boolean labHangup(){return call!=null&&call.gsmId==null&&hangup();}
+    synchronized void gsmState(String id,int state){
+        Dialog d=call;if(d==null||!id.equals(d.gsmId))return;
+        if(state==3){d.gsmEnded=true;hangup();return;}
+        if(d.incoming&&state==1&&"gsm-dialing".equals(d.state)){d.socket.send(response(d.request,180,"Ringing",localContact()));return;}
+        if(d.incoming&&state==2&&"gsm-dialing".equals(d.state)){d.state="ringing";answer();}
+    }
+    synchronized boolean gsmIncoming(String id,String caller){return gsm!=null&&gsmMedia!=null&&dialInternal(id,GsmControl.ordinaryNumber(caller)?caller:"anonymous");}
     private String host="gateway.invalid";
     private final ScheduledExecutorService timer=Executors.newSingleThreadScheduledExecutor();
     private Dialog call;
@@ -113,7 +123,7 @@ final class SipLab {
                     if(regs.getOrDefault(from,0L)<=androidFreeNow()){c.send(response(r,403,"Register First",""));return;}
                     incoming(c,r);return;
                 case "CANCEL":
-                    if(matches(c,r)&&call.incoming&&("ringing".equals(call.state)||"negotiating".equals(call.state))){
+                    if(matches(c,r)&&call.incoming&&("ringing".equals(call.state)||"negotiating".equals(call.state)||"gsm-dialing".equals(call.state))){
                         c.send(response(r,200,"OK",""));c.send(response(call.request,487,"Request Terminated",""));finish();log.accept("SIP call cancelled");
                     }else c.send(response(r,481,"Call/Transaction Does Not Exist",""));return;
                 case "BYE":
@@ -126,7 +136,7 @@ final class SipLab {
 
     private static final class Dialog {
         final WebSocket socket;final boolean incoming; final String id;
-        Request request;LabMedia media;String state,local,remote,target,branch;int cseq=1;
+        Request request;LabMedia media;String state,local,remote,target,branch,gsmId;boolean gsmEnded,gsmAnswered,rejectGsm;int cseq=1;
         Dialog(WebSocket s,boolean in,String i){socket=s;incoming=in;id=i;}
     }
     private boolean matches(WebSocket c,Request r){return call!=null&&call.socket==c&&call.id.equals(r.one("call-id"));}
@@ -141,27 +151,31 @@ final class SipLab {
         if(!u.startsWith("sip:")||u.contains(" ")||u.contains("\r")||u.contains("\n"))throw new IllegalArgumentException();return u;
     }
     private void incoming(WebSocket c,Request r){
-        if(!"1000".equals(sipUser(r.uri))){c.send(response(r,404,"Lab Number Only",""));return;}
+        String number=sipUser(r.uri);boolean real=!"1000".equals(number);
+        if(real&&(gsm==null||gsmMedia==null||!GsmControl.ordinaryNumber(number))){c.send(response(r,404,"Number Not Enabled",""));return;}
         if(call!=null){c.send(response(r,486,"Busy Here",""));return;}
         if(mediaFactory==null||!r.one("content-type").toLowerCase(Locale.ROOT).startsWith("application/sdp")||!audioSdp(r.body)||r.one("contact").isEmpty()){c.send(response(r,488,"Not Acceptable Here",""));return;}
         Dialog d=new Dialog(c,true,r.one("call-id"));d.request=r;d.state="ringing";d.remote=r.one("from");
         String to=r.one("to");d.local=to.toLowerCase(Locale.ROOT).contains(";tag=")?to:to+";tag="+UUID.nameUUIDFromBytes(d.id.getBytes(StandardCharsets.UTF_8)).toString().replace("-","");
         d.target=uri(r.one("contact"));call=d;
-        c.send(response(r,100,"Trying",""));c.send(response(r,180,"Ringing",localContact()));
+        c.send(response(r,100,"Trying",""));
+        if(real){d.gsmId=tag();d.state="gsm-dialing";if(!gsm.place(d.gsmId,number)){d.gsmEnded=true;c.send(response(r,480,"Cellular Unavailable",""));finish();return;}log.accept("SIP cellular control request accepted; no bridged media");timer.schedule(()->{synchronized(this){if(call==d&&"gsm-dialing".equals(d.state)){d.socket.send(response(d.request,480,"Temporarily Unavailable",""));finish();}}},60,TimeUnit.SECONDS);return;}
+        c.send(response(r,180,"Ringing",localContact()));
         log.accept("Incoming SIP lab call: tap ANSWER AUDIO CALL on Android");
         timer.schedule(()->{synchronized(this){if(call==d&&("ringing".equals(d.state)||"negotiating".equals(d.state))){d.socket.send(response(d.request,480,"Temporarily Unavailable",""));finish();}}},35,TimeUnit.SECONDS);
     }
     synchronized boolean answer(){
         Dialog d=call;if(d==null||!d.incoming||!"ringing".equals(d.state)||mediaFactory==null)return false;
         d.state="negotiating";
-        try{d.media=mediaFactory.create();d.media.answer(d.request.body,new LabMedia.Result(){
+        try{d.media=(d.gsmId==null?mediaFactory:gsmMedia).create();d.media.answer(d.request.body,new LabMedia.Result(){
             public void ready(String sdp){synchronized(SipLab.this){if(call!=d)return;try{d.socket.send(response(d.request,200,"OK",localContact(),sdp));d.state="answered";log.accept("SIP 200 OK with WebRTC SDP sent");ackDeadline(d);}catch(Exception e){finish();}}}
             public void failed(){synchronized(SipLab.this){if(call==d){try{d.socket.send(response(d.request,488,"Media Failed",""));}finally{finish();}}}}
         });return true;}catch(Throwable e){try{d.socket.send(response(d.request,488,"Media Failed",""));}finally{finish();}return false;}
     }
     private void ackDeadline(Dialog d){timer.schedule(()->{synchronized(this){if(call==d&&"answered".equals(d.state)){log.accept("SIP ACK timeout");finish();}}},32,TimeUnit.SECONDS);}
-    synchronized boolean dial(){
-        if(call!=null||mediaFactory==null)return false;
+    synchronized boolean dial(){return dialInternal(null,"1000");}
+    private boolean dialInternal(String gsmId,String caller){
+        if(call!=null||mediaFactory==null||(gsmId!=null&&gsmMedia==null))return false;
         WebSocket socket=null;String phone=null,contact=null;
         outer:for(Map.Entry<WebSocket,Map<String,Long>> e:registered.entrySet()){
             for(Map.Entry<String,Long> r:e.getValue().entrySet()){
@@ -171,9 +185,9 @@ final class SipLab {
             }
         }
         if(socket==null)return false;
-        Dialog d=new Dialog(socket,false,tag()+"@"+host);d.state="preparing";d.local="<sip:1000@"+host+">;tag="+tag();d.remote="<sip:"+phone+"@"+host+">";d.target=uri(contact);d.branch="z9hG4bK"+tag();call=d;
-        try{d.media=mediaFactory.create();d.media.offer(new LabMedia.Result(){
-            public void ready(String sdp){synchronized(SipLab.this){if(call!=d)return;try{d.socket.send(wire(d,"INVITE",d.cseq,d.branch,sdp));d.state="calling";log.accept("SIP outgoing INVITE sent to foreground iPhone");timer.schedule(()->{synchronized(SipLab.this){if(call==d&&"calling".equals(d.state)){hangup();}}},35,TimeUnit.SECONDS);}catch(Exception e){finish();}}}
+        Dialog d=new Dialog(socket,false,tag()+"@"+host);d.state="preparing";d.gsmId=gsmId;d.local="<sip:"+caller+"@"+host+">;tag="+tag();d.remote="<sip:"+phone+"@"+host+">";d.target=uri(contact);d.branch="z9hG4bK"+tag();call=d;
+        try{d.media=(d.gsmId==null?mediaFactory:gsmMedia).create();d.media.offer(new LabMedia.Result(){
+            public void ready(String sdp){synchronized(SipLab.this){if(call!=d)return;try{d.socket.send(wire(d,"INVITE",d.cseq,d.branch,sdp));d.state="calling";log.accept(d.gsmId==null?"SIP outgoing INVITE sent to foreground iPhone":"Cellular ringing mirrored to registered iPhone (control only)");timer.schedule(()->{synchronized(SipLab.this){if(call==d&&"calling".equals(d.state)){hangup();}}},35,TimeUnit.SECONDS);}catch(Exception e){finish();}}}
             public void failed(){synchronized(SipLab.this){if(call==d)finish();}}
         });return true;}catch(Throwable e){finish();return false;}
     }
@@ -191,21 +205,21 @@ final class SipLab {
         if(code<200){log.accept("SIP outgoing response: "+code);return;}
         log.accept("SIP outgoing final response: "+code);
         d.remote=r.one("to");
-        if(code>=300){c.send(wire(d,"ACK",d.cseq,d.branch,""));log.accept("SIP outgoing rejected: "+code);finish();return;}
+        if(code>=300){c.send(wire(d,"ACK",d.cseq,d.branch,""));log.accept("SIP outgoing rejected: "+code);if(d.gsmId!=null&&(code==486||code==603))d.rejectGsm=true;finish();return;}
         if(!r.one("contact").isEmpty())d.target=uri(r.one("contact"));
         c.send(wire(d,"ACK",d.cseq,"z9hG4bK"+tag(),""));
         if("active".equals(d.state)||"negotiating".equals(d.state))return;
         if("cancelling".equals(d.state)){c.send(wire(d,"BYE",++d.cseq,"z9hG4bK"+tag(),""));finish();return;}
         if(!audioSdp(r.body)){c.send(wire(d,"BYE",++d.cseq,"z9hG4bK"+tag(),""));finish();return;}
         d.state="negotiating";d.media.remoteAnswer(r.body,new LabMedia.Result(){
-            public void ready(String s){synchronized(SipLab.this){if(call==d){d.state="active";log.accept("SIP outgoing call established");}}}
+            public void ready(String s){synchronized(SipLab.this){if(call==d){d.state="active";if(d.gsmId!=null){d.gsmAnswered=true;gsm.answer(d.gsmId);}log.accept("SIP outgoing call established");}}}
             public void failed(){synchronized(SipLab.this){if(call==d){c.send(wire(d,"BYE",++d.cseq,"z9hG4bK"+tag(),""));finish();}}}
         });
     }
     synchronized boolean hangup(){
         Dialog d=call;if(d==null)return false;
         try{
-            if(d.incoming&&("ringing".equals(d.state)||"negotiating".equals(d.state)))d.socket.send(response(d.request,486,"Busy Here",""));
+            if(d.incoming&&("ringing".equals(d.state)||"negotiating".equals(d.state)||"gsm-dialing".equals(d.state)))d.socket.send(response(d.request,486,"Busy Here",""));
             else if(!d.incoming&&"calling".equals(d.state)){
                 d.socket.send(wire(d,"CANCEL",d.cseq,d.branch,""));d.state="cancelling";
                 timer.schedule(()->{synchronized(this){if(call==d)finish();}},10,TimeUnit.SECONDS);return true;
@@ -213,5 +227,5 @@ final class SipLab {
         }finally{if(!"cancelling".equals(d.state)){log.accept("SIP local hangup/reject");finish();}}
         return true;
     }
-    private void finish(){Dialog d=call;call=null;if(d!=null&&d.media!=null)d.media.close();}
+    private void finish(){Dialog d=call;call=null;if(d==null)return;if(d.media!=null)d.media.close();if(d.gsmId!=null&&!d.gsmEnded&&gsm!=null&&(d.incoming||d.gsmAnswered||d.rejectGsm))gsm.end(d.gsmId,d.rejectGsm);}
 }

@@ -168,6 +168,10 @@ public final class PalProbe extends WebSocketServer {
     }
     public void configureGrantKey(byte[] secret){sip.configureGrantKey(SipGrantCodec.scopedKey(secret,user,new String(password,StandardCharsets.UTF_8),spki));}
     public void configureMedia(LabMedia.Factory factory){sip.configure(factory,advertisedHost.isEmpty()?getAddress().getAddress().getHostAddress():advertisedHost);}
+    public void configureGsm(GsmControl control,LabMedia.Factory factory){sip.configureGsm(control,factory);}
+    public void cellularState(String id,int state){sip.gsmState(id,state);}
+    public boolean cellularIncoming(String id,String caller){return sip.gsmIncoming(id,caller);}
+    public boolean hangupLabOnly(){return sip.labHangup();}
     public boolean answerAudio(){return sip.answer();}
     public boolean dialAudio(){return sip.dial();}
     public boolean hangupAudio(){return sip.hangup();}
