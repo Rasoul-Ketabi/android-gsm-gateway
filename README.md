@@ -1,3 +1,29 @@
-# Android GSM Gateway
+# Android GSM Gateway — 0.1.0 PAL transport probe
 
-Independent offline-first Android GSM gateway. Initial PAL transport diagnostic; not a working SIP or GSM gateway yet. No vendor server or subscription is required by the diagnostic. Do not expose it to the Internet.
+Independent offline-first lab project. The intended production server runs inside Android; the App Store Brekeke Phone remains unmodified. This is NOT a SIP registrar, compatible PBX, or working call/SMS gateway. No commercial server or vendor license bypass.
+
+## Build
+GitHub Actions builds a debug APK; download the artifact from Actions after a successful run. Local build: JDK 17, Android SDK 35, Gradle 8.9, then gradle :app:assembleDebug. Runtime has no Internet dependency. Android 11+; Java-only at this stage.
+
+## Test with iPhone
+1. On a trusted isolated Wi-Fi network find the private Android IPv4. On a PC with Bash, Python 3 and OpenSSL run bash tools/create-test-cert.sh 192.168.1.20 lab-certs (replace IP). Choose a unique PKCS#12 password. Never commit generated keys.
+2. Transfer server.p12 privately to Android and only lab-ca.cer to iPhone. Install this locally generated test CA and enable full trust in Settings > General > About > Certificate Trust Settings. Remove it after testing. Never disable TLS verification or install a CA from an untrusted party.
+3. Start GSM Gateway Lab on the Android IP, port 8443, test extension 1001 and random displayed password. Select the PKCS#12 identity and password; wait for WSS listener ready. Keep the Activity open.
+4. In Brekeke create a new account with local test credentials, Android IP and port 8443, TURN/UC/Push off initially if available. A complete login is EXPECTED to fail. The probe tests TLS and /pbx/ws reachability and distinguishes URL credentials from missing password. No actual PAL login notifications or nonce challenge yet.
+5. Record sanitized Android diagnostics, iOS version and error. Repeat on Wi-Fi with Internet disabled. Stop the probe and remove temporary certificates afterward.
+
+## Tests
+python tests/test_probe.py with JDK, OpenSSL, Python websocket-client and a local Java-WebSocket jar (set WEBSOCKET_JAR if needed). Six tests passed on host JVM before migration, not necessarily with the pinned Android dependency. No Android/iOS device test yet.
+
+## Phase gates
+- Verify real App Store TLS and authentication format; implement documented PAL login with genuine local authentication.
+- Verify LPC registration and offline locked-screen incoming call. Reassess if commercial license or external service is required.
+- Standard embedded SIP registrar, WebRTC bridge, UC/SMS adapter, GSM audio backends. Preserve ordinary SIP support.
+- No Bluetooth, required VPS, runtime cloud, or embedded web admin panel.
+
+References:
+- https://docs.brekeke.com/pbx/brekeke-pal-websocket-usage
+- https://docs.brekeke.com/pbx/connecting-with-brekeke-pal-websocket
+- https://github.com/brekekesoftware/brekekephone
+
+Diagnostic only. Not hardened for public networks. Never expose the port to the Internet or reuse production passwords.

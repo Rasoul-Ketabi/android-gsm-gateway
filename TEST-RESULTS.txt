@@ -1,0 +1,10 @@
+Pre-migration host JVM integration tests (from local source 0.1.0):
+test_correct_credentials_diagnostic_only ... ok
+test_duplicate_credentials ... ok
+test_missing_password ... ok
+test_untrusted_certificate ... ok
+test_wrong_credentials ... ok
+test_wrong_route ... ok
+Ran 6 tests in 1.472s
+OK
+No Android build or device tests at the time of this report.
