@@ -23,7 +23,8 @@ final class RtcLab implements LabMedia {
     private AudioManager am;
     private int oldMode; private boolean oldSpeaker,routeChanged,closed;
     private Result gathering;
-    private final Runnable timeout=()->{if(gathering!=null){Result r=gathering;gathering=null;log.accept("WebRTC ICE gathering timeout");r.failed();}};
+    private final Runnable timeout=this::onGatheringTimeout;
+    private void onGatheringTimeout(){if(gathering!=null){Result r=gathering;gathering=null;log.accept("WebRTC ICE gathering timeout");r.failed();}}
     RtcLab(Context c,Consumer<String> logger){context=c.getApplicationContext();log=logger;}
     private void prepare(){
         if(closed)throw new IllegalStateException();
