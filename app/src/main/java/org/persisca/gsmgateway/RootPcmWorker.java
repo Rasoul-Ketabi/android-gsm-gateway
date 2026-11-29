@@ -44,7 +44,7 @@ public final class RootPcmWorker {
                 }
                 if(count!=test.length||(path==1&&type(r.getRoutedDevice())!=AudioDeviceInfo.TYPE_TELEPHONY))continue;
                 keep=true;log("RX opened source="+source+" rate="+rate+" route="+type(r.getRoutedDevice())+(path==2?" mixed VOICE_CALL, possible echo":""));return r;
-            }catch(Exception e){log("RX source="+source+" rate="+rate+" "+e.getClass().getSimpleName());}
+            }catch(Exception e){log("RX source="+source+" rate="+rate+" "+e.getClass().getSimpleName()+": "+(e.getMessage()==null?"":e.getMessage().replaceAll("[\\r\\n]"," ").substring(0,Math.min(120,e.getMessage().length()))));}
             finally{if(!keep)release(r);}
         }
         log("RX unavailable");return null;
@@ -76,8 +76,8 @@ public final class RootPcmWorker {
     private static void release(AudioRecord r){if(r!=null){try{r.stop();}catch(Exception ignored){}try{r.release();}catch(Exception ignored){}}}
     private static void release(AudioTrack t){if(t!=null){try{t.stop();}catch(Exception ignored){}try{t.release();}catch(Exception ignored){}}}
     public static void main(String[] args){
-        if(android.os.Process.myUid()!=0){log("Root UID required");return;}
-        log("actual UID=0");
+        int uid=android.os.Process.myUid();boolean shell=args.length==1&&"shell".equals(args[0]);if(uid!=(shell?2000:0)){log("Expected privileged UID required");return;}
+        log("actual UID="+uid);
         AtomicBoolean running=new AtomicBoolean(true);
         AtomicLong injected=new AtomicLong(),injectPeak=new AtomicLong();
         AudioRecord rec=null;AudioTrack out=null;Thread uplink=null;

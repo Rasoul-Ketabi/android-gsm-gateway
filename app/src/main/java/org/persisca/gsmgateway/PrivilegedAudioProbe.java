@@ -20,6 +20,7 @@ public final class PrivilegedAudioProbe {
     private static void set(Object instance,Class<?> type,String field,Object value)throws Exception{
         Field f=type.getDeclaredField(field);f.setAccessible(true);f.set(instance,value);
     }
+    private static String identity(){return android.os.Process.myUid()==2000?"com.android.shell":"root";}
     static Context initialize(Consumer<String> logger)throws Exception{
         if(Looper.getMainLooper()==null)Looper.prepareMainLooper();
         Class<?> at=Class.forName("android.app.ActivityThread");
@@ -28,7 +29,7 @@ public final class PrivilegedAudioProbe {
         try{
             Class<?> data=Class.forName("android.app.ActivityThread$AppBindData");
             Constructor<?> c=data.getDeclaredConstructor();c.setAccessible(true);
-            Object bind=c.newInstance();ApplicationInfo ai=new ApplicationInfo();ai.packageName="root";ai.uid=0;
+            Object bind=c.newInstance();ApplicationInfo ai=new ApplicationInfo();ai.packageName=identity();ai.uid=android.os.Process.myUid();
             set(bind,data,"appInfo",ai);set(thread,at,"mBoundApplication",bind);
         }catch(Exception e){logger.accept("AppBindData workaround unavailable: "+e.getClass().getSimpleName());}
         try{
@@ -37,11 +38,11 @@ public final class PrivilegedAudioProbe {
         }catch(Exception ignored){}
         Method m=at.getDeclaredMethod("getSystemContext");m.setAccessible(true);
         return new ContextWrapper((Context)m.invoke(thread)){
-            @Override public String getPackageName(){return "root";}
+            @Override public String getPackageName(){return identity();}
             @Override public String getOpPackageName(){return "root";}
             @Override public Context getApplicationContext(){return this;}
             @Override public ApplicationInfo getApplicationInfo(){ApplicationInfo ai=new ApplicationInfo(super.getApplicationInfo());ai.targetSdkVersion=android.os.Build.VERSION.SDK_INT;return ai;}
-            @android.annotation.TargetApi(31) @Override public android.content.AttributionSource getAttributionSource(){return new android.content.AttributionSource.Builder(0).setPackageName("root").build();}
+            @android.annotation.TargetApi(31) @Override public android.content.AttributionSource getAttributionSource(){return new android.content.AttributionSource.Builder(android.os.Process.myUid()).setPackageName(identity()).build();}
         };
     }
     static AudioManager manager(Context context){
