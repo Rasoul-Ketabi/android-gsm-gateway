@@ -76,7 +76,7 @@ public final class PalProbe extends WebSocketServer {
         String path=h.getResourceDescriptor().split("\\?",2)[0];
         if("/phone".equals(path)){
             if(sip.peerCount()>=10){log.accept("SIP transport limit");c.close(1013,"Busy");return;}
-            try{Map<String,String> q=query(h.getResourceDescriptor());if(!"sip".equals(c.getProtocol().getProvidedProtocol())||!sip.open(c,q.get("Authorization"),q.get("phoneid")))c.close(1008,"SIP authentication failed");}catch(Exception e){c.close(1008,"Invalid SIP connection");}return;
+            try{Map<String,String> q=query(h.getResourceDescriptor());if(!"sip".equals(c.getProtocol().getProvidedProtocol())){log.accept("SIP auth rejected: subprotocol");c.close(1008,"SIP authentication failed");}else if(!sip.open(c,q.get("Authorization"),q.get("phoneid")))c.close(1008,"SIP authentication failed");}catch(Exception e){c.close(1008,"Invalid SIP connection");}return;
         }
         if(!"/pbx/ws".equals(path)){c.close(1008,"Unsupported path");return;}
         if(sessions.size()+challenges.size()>=8){log.accept("PAL transport limit");c.close(1013,"Busy");return;}
@@ -173,6 +173,6 @@ public final class PalProbe extends WebSocketServer {
     public void shutdownMedia(){sip.shutdown();}
     public boolean sendTest(boolean call)throws Exception{return lpc!=null&&lpc.sendTest(call,user,lastTenant,advertisedHost.isEmpty()?getAddress().getAddress().getHostAddress():advertisedHost,getPort());}
     @Override public void onMessage(WebSocket c,java.nio.ByteBuffer b){c.close(1003,"Text only");}
-    @Override public void onClose(WebSocket c,int code,String reason,boolean remote){boolean wasSip=sip.has(c);sip.close(c);sessions.remove(c);challenges.remove(c);log.accept((wasSip?"SIP":"PAL/WSS")+" session closed: "+code);}
+    @Override public void onClose(WebSocket c,int code,String reason,boolean remote){boolean wasSip=sip.has(c);sip.close(c);sessions.remove(c);challenges.remove(c);String safe=Arrays.asList("SIP authentication failed","Invalid SIP connection","Unsupported path","Authentication failed","Malformed login","Authentication required","Invalid SIP request","SIP authentication required").contains(reason)?reason:"";log.accept((wasSip?"SIP":"PAL/WSS")+" session closed: "+code+(safe.isEmpty()?"":" ("+safe+")"));}
     @Override public void onError(WebSocket c,Exception e){log.accept("PAL transport error: "+e.getClass().getSimpleName());}
 }

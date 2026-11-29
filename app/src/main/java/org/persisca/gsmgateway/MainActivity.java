@@ -16,14 +16,14 @@ public final class MainActivity extends Activity {
     private EditText ip,port,user,pass,p12pass,ssid,lpcPort,hostname;
     private TextView cert,logs;
     private Button start,stop;
-    private SettingsVault vault; private boolean requestingMic;
+    private SettingsVault vault; private Spinner audioSource; private boolean requestingMic;
     private Uri p12; private PalProbe probe; private LpcServer lpc; private boolean starting, destroyed;
     private final java.util.concurrent.ExecutorService io = java.util.concurrent.Executors.newSingleThreadExecutor();
     private final ArrayDeque<String> lines = new ArrayDeque<>();
     @Override public void onCreate(Bundle b) {
         super.onCreate(b); vault=new SettingsVault(this); getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         ScrollView scroll = new ScrollView(this); LinearLayout root = new LinearLayout(this); root.setOrientation(1); root.setPadding(24,48,24,32); scroll.addView(root); setContentView(scroll);
-        TextView title=new TextView(this); title.setText("GSM Gateway Lab / 0.4.1\nPAL + LPC + WebRTC recovery lab"); title.setTextSize(22); root.addView(title);
+        TextView title=new TextView(this); title.setText("GSM Gateway Lab / 0.4.2\nPAL + LPC + WebRTC audio diagnostics"); title.setTextSize(22); root.addView(title);
         ip=field(root,"Private LAN IPv4",vault.prefs.getString("ip",localIp()),InputType.TYPE_CLASS_TEXT); port=field(root,"WSS port",vault.prefs.getString("port","8443"),InputType.TYPE_CLASS_NUMBER);
         hostname=field(root,"Optional stable LAN DNS hostname (see README)",vault.prefs.getString("hostname",""),InputType.TYPE_CLASS_TEXT);
         ssid=field(root,"Exact iPhone Wi-Fi SSID (case sensitive)",vault.prefs.getString("ssid",""),InputType.TYPE_CLASS_TEXT);
@@ -40,6 +40,8 @@ public final class MainActivity extends Activity {
         if(!savedUri.isEmpty())try{Uri saved=Uri.parse(savedUri);for(android.content.UriPermission permission:getContentResolver().getPersistedUriPermissions())if(permission.isReadPermission()&&saved.equals(permission.getUri())){p12=saved;cert.setText("Saved TLS identity selected");break;}}catch(Exception ignored){}
         Button save=new Button(this);save.setText("SAVE SETTINGS");root.addView(save);save.setOnClickListener(v->saveSettings(true));
         Button refresh=new Button(this);refresh.setText("REFRESH CURRENT LAN IP");root.addView(refresh);refresh.setOnClickListener(v->{String current=localIp();if(!current.isEmpty())ip.setText(current);});
+        TextView audioLabel=new TextView(this);audioLabel.setText("Microphone source (restart gateway after change)");root.addView(audioLabel);
+        audioSource=new Spinner(this);audioSource.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"MIC (compatibility)","VOICE_COMMUNICATION","VOICE_RECOGNITION"}));audioSource.setSelection(Math.max(0,Math.min(2,vault.prefs.getInt("audioSource",0))));root.addView(audioSource);
         Button mic=new Button(this);mic.setText("GRANT MICROPHONE PERMISSION");root.addView(mic);mic.setOnClickListener(v->{if(checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)==android.content.pm.PackageManager.PERMISSION_GRANTED)addLog("Microphone permission already granted");else requestMic();});
         start=new Button(this);start.setText("Start PAL + LPC");root.addView(start);start.setOnClickListener(v->startProbe());
         stop=new Button(this);stop.setText("Stop");stop.setEnabled(false);root.addView(stop);stop.setOnClickListener(v->stopProbe());
@@ -59,6 +61,7 @@ public final class MainActivity extends Activity {
     private void saveSettings(boolean announce){
         try{
             android.content.SharedPreferences.Editor e=vault.prefs.edit();
+            e.putInt("audioSource",audioSource.getSelectedItemPosition());
             e.putString("ip",ip.getText().toString()).putString("port",port.getText().toString()).putString("hostname",hostname.getText().toString()).putString("ssid",ssid.getText().toString()).putString("lpcPort",lpcPort.getText().toString()).putString("user",user.getText().toString());
             vault.put(e,"accountPassword",pass.getText().toString());vault.put(e,"certificatePassword",p12pass.getText().toString());
             if(p12!=null){boolean persistent=false;for(android.content.UriPermission permission:getContentResolver().getPersistedUriPermissions())if(permission.isReadPermission()&&p12.equals(permission.getUri()))persistent=true;
@@ -98,10 +101,11 @@ public final class MainActivity extends Activity {
     @Override public void onRequestPermissionsResult(int r,String[] p,int[] g){super.onRequestPermissionsResult(r,p,g);if(r==24&&checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)==android.content.pm.PackageManager.PERMISSION_GRANTED)detectSsid();if(r==25){requestingMic=false;addLog(checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)==android.content.pm.PackageManager.PERMISSION_GRANTED?"Microphone granted; tap audio action again":"Microphone permission denied");}}
     private String localIp(){try{for(NetworkInterface n:Collections.list(NetworkInterface.getNetworkInterfaces()))for(InetAddress a:Collections.list(n.getInetAddresses()))if(a instanceof Inet4Address && a.isSiteLocalAddress() && !a.isLoopbackAddress())return a.getHostAddress();}catch(Exception ignored){}return "";}
     @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==10 && result==RESULT_OK && data!=null){p12=data.getData();if(p12==null)return;try{getContentResolver().takePersistableUriPermission(p12,Intent.FLAG_GRANT_READ_URI_PERMISSION);}catch(SecurityException e){addLog("File provider does not allow persistent access; reselect after restart");}cert.setText("TLS identity selected");saveSettings(false);}}
-    private void addLog(String text){runOnUiThread(()->{if(destroyed)return;lines.addLast(text);while(lines.size()>120)lines.removeFirst();logs.setText(String.join("\n",lines));});}
+    private void addLog(String text){runOnUiThread(()->{if(destroyed)return;lines.addLast(text);while(lines.size()>240)lines.removeFirst();logs.setText(String.join("\n",lines));});}
     private void startProbe(){
         if(starting||probe!=null)return;if(p12==null){addLog("Select a TLS identity first");return;}
         String host=ip.getText().toString().trim(), ps=port.getText().toString(), u=user.getText().toString(),pw=pass.getText().toString();char[] key=p12pass.getText().toString().toCharArray(); Uri uri=p12; String wifi=ssid.getText().toString().trim(); String lp=lpcPort.getText().toString(); String dns=hostname.getText().toString().trim().toLowerCase(Locale.ROOT);
+        final int inputSource=new int[]{android.media.MediaRecorder.AudioSource.MIC,android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION,android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION}[audioSource.getSelectedItemPosition()];
         saveSettings(false);starting=true;start.setEnabled(false);
         io.execute(()->{
             String stage="LAN IPv4 validation"; LpcServer local=null;
@@ -133,7 +137,7 @@ public final class MainActivity extends Activity {
                 stage="Creating WSS listener";
                 PalProbe ready=new PalProbe(new InetSocketAddress(a,p),identity.tls,u,pw,wifi,identity.spki,readyLpc,this::addLog);
                 ready.setAdvertisedHost(dns);
-                ready.configureMedia(()->new RtcLab(getApplicationContext(),this::addLog));
+                ready.configureMedia(()->new RtcLab(getApplicationContext(),this::addLog,inputSource));
                 addLog("Binding private IPv4 "+a.getHostAddress()+":"+p);
                 runOnUiThread(()->{
                     starting=false;if(destroyed){readyLpc.close();ready.shutdownMedia();return;}

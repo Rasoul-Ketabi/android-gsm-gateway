@@ -9,7 +9,7 @@ import org.java_websocket.WebSocket;
 
 /** Bounded, authenticated SIP-over-WSS registrar lab. No PSTN/media forwarding. */
 final class SipLab {
-    private static final long TOKEN_MS=120000, REG_MS=3600000;
+    private static final long TOKEN_MS=300000, REG_MS=3600000;
     private final SecureRandom random=new SecureRandom();
     private final Map<String,Grant> grants=new ConcurrentHashMap<>();
     private final Map<WebSocket,Grant> peers=new ConcurrentHashMap<>();
@@ -38,9 +38,11 @@ final class SipLab {
     }
     private static long androidFreeNow(){return System.nanoTime()/1000000L;}
     boolean open(WebSocket c,String token,String phone){
-        if(token==null||phone==null||token.length()>128)return false;
+        if(token==null||phone==null||token.length()>128){log.accept("SIP auth rejected: missing or invalid fields");return false;}
         Grant g=grants.get(token);
-        if(g==null||g.expires<=androidFreeNow()||!g.phone.equals(phone))return false;
+        if(g==null){log.accept("SIP auth rejected: unknown grant");return false;}
+        if(g.expires<=androidFreeNow()){log.accept("SIP auth rejected: expired grant");return false;}
+        if(!g.phone.equals(phone)){log.accept("SIP auth rejected: phone mismatch");return false;}
         peers.put(c,g);registered.put(c,new ConcurrentHashMap<>());contacts.put(c,new ConcurrentHashMap<>());log.accept("SIP WSS transport authenticated");return true;
     }
     boolean has(WebSocket c){return peers.containsKey(c);}
@@ -193,6 +195,7 @@ final class SipLab {
         Request r=new Request("INVITE sip:1000@"+host+" SIP/2.0"+raw.substring(end));
         if(!d.id.equals(r.one("call-id")))return;
         if(code<200){log.accept("SIP outgoing response: "+code);return;}
+        log.accept("SIP outgoing final response: "+code);
         d.remote=r.one("to");
         if(code>=300){c.send(wire(d,"ACK",d.cseq,d.branch,""));log.accept("SIP outgoing rejected: "+code);finish();return;}
         if(!r.one("contact").isEmpty())d.target=uri(r.one("contact"));
@@ -213,7 +216,7 @@ final class SipLab {
                 d.socket.send(wire(d,"CANCEL",d.cseq,d.branch,""));d.state="cancelling";
                 timer.schedule(()->{synchronized(this){if(call==d)finish();}},10,TimeUnit.SECONDS);return true;
             }else if("active".equals(d.state)||"answered".equals(d.state)||(!d.incoming&&"negotiating".equals(d.state)))d.socket.send(wire(d,"BYE",++d.cseq,"z9hG4bK"+tag(),""));
-        }finally{if(!"cancelling".equals(d.state))finish();}
+        }finally{if(!"cancelling".equals(d.state)){log.accept("SIP local hangup/reject");finish();}}
         return true;
     }
     private void finish(){Dialog d=call;call=null;if(d!=null&&d.media!=null)d.media.close();}
