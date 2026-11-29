@@ -2,7 +2,7 @@ plugins { id 'com.android.application' }
 android {
     namespace 'org.persisca.gsmgateway'
     compileSdk 35
-    defaultConfig { applicationId 'org.persisca.gsmgateway'; minSdk 30; targetSdk 35; versionCode 9; versionName '0.4.4-log-export' }
+    defaultConfig { applicationId 'org.persisca.gsmgateway'; minSdk 30; targetSdk 35; versionCode 10; versionName '0.4.5-adaptive-audio' }
     sourceSets { main.java.srcDirs += '../core/src/main/java' }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }
