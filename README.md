@@ -1,3 +1,7 @@
+# Android GSM Gateway — 0.4.1 recovery lab
+
+See [recovery test](docs/RECOVERY-LAB.md).
+
 # Android GSM Gateway — 0.4.0 foreground audio lab
 
 See [audio lab instructions](docs/AUDIO-LAB.md). No GSM or SMS yet.
