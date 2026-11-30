@@ -30,8 +30,28 @@ final class SmsProtocol {
         String text=m.group(2).trim();if(text.isEmpty()||text.length()>1200||text.indexOf('\0')>=0)throw new IllegalArgumentException("Invalid SMS length");
         return new Command(m.group(1),text);
     }
+    static String address(String raw){
+        String s=raw==null?"":raw.trim();String n=s.replaceAll("[\\s()\\-]","");
+        StringBuilder b=new StringBuilder();for(int i=0;i<n.length();i++){char c=n.charAt(i);int d=Character.digit(c,10);b.append(d>=0?(char)('0'+d):c);}
+        n=b.toString();if(n.startsWith("0098")&&n.length()==14)n="+"+n.substring(2);
+        // Keep international and national aliases separate unless the device supplies a verified region.
+        if(n.matches("\\+?[0-9]{1,15}"))return n;
+        s=s.replaceAll("[\\p{Cntrl}]","").trim();if(s.isEmpty())return "Unknown";return s.length()>80?s.substring(0,80):s;
+    }
+    static String thread(String addr){return "sms-"+Base64.getUrlEncoder().withoutPadding().encodeToString(address(addr).getBytes(java.nio.charset.StandardCharsets.UTF_8));}
+    static String peerAddress(String id){
+        if(!id.startsWith("sms-")||id.length()>500||BUDDY.equals(id))throw new IllegalArgumentException("Invalid SMS thread");
+        String a=new String(Base64.getUrlDecoder().decode(id.substring(4)),java.nio.charset.StandardCharsets.UTF_8);
+        if(!thread(a).equals(id))throw new IllegalArgumentException("Invalid SMS thread");
+        return a;
+    }
+    static Command direct(String destination,String encoded){
+        String a=address(destination),text=unescape(encoded);
+        if(!a.matches("\\+?[0-9]{7,15}")||text.trim().isEmpty()||text.length()>1200||text.indexOf('\0')>=0)throw new IllegalArgumentException("Invalid SMS destination or text");
+        return new Command(a,text);
+    }
     static String time(long millis){SimpleDateFormat f=new SimpleDateFormat("yyyy-MM-dd HH:mm:ss",Locale.ROOT);f.setTimeZone(TimeZone.getTimeZone("UTC"));return f.format(new Date(millis));}
     static String id(long id,long ts){return id+"_"+time(ts).substring(0,7).replace("-","");}
     static JSONObject sender(String tenant,String id)throws JSONException{return new JSONObject().put("tenant",tenant).put("user_id",id);}
-    static JSONObject incoming(SmsChat.Message m,String tenant)throws JSONException{return new JSONObject().put("sender",sender(tenant,BUDDY)).put("ctype",1).put("text",escape(m.text)).put("action_id",m.id).put("sent_ltime",time(m.time)).put("sent_tstamp",m.time).put("tstamp",m.time).put("topic_id","sms");}
+    static JSONObject incoming(SmsChat.Message m,String tenant)throws JSONException{return new JSONObject().put("sender",sender(tenant,m.peer)).put("ctype",1).put("text",escape(m.text)).put("action_id",m.id).put("sent_ltime",time(m.time)).put("sent_tstamp",m.time).put("tstamp",m.time).put("topic_id",m.peer);}
 }
