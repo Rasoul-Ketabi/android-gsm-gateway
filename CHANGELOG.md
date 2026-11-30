@@ -108,3 +108,11 @@ The user approved a single clean install from 0.6.0 because the original ephemer
 ## 0.7.2
 # 0.7.2 SMS threads / UC repair
 Incremental update from 0.7.1, same applicationId and pinned signing identity; no existing TLS/account/audio/LPC preferences change. SQLite version 2 migration preserves encrypted legacy messages and IDs, classifies known incoming/outgoing addresses into per-contact threads, leaves unclassifiable legacy items in setup conversation. Address directory encrypted using existing SMS AES-GCM key; lookup keys HMAC. No read/import of system inbox. Incoming RecvText/unread and LPC use thread-specific sender IDs. Existing contact: send plain text; new contact: add number in Android Messaging or type a number alone in New SMS (setup), then reconnect UC if the stock client does not refresh its contact list. Setup cannot send real SMS. Directory advertises up to 200 most recently created contacts; older history remains in local database and can be queried by known thread ID. Numeric normalization supports Unicode digits, separators and 00 international prefix, but national/international aliases remain separate unless explicitly matched; alphanumeric sender IDs are receive-only. No contact book import. UC nonce verification accepts multiple outstanding challenges while consuming valid proof once, safe diagnostics distinguish missing/expired/invalid proof, owner mismatch, store initialization. Handle pre-auth Logout. Change SQLite secure_delete PRAGMA to rawQuery. Existing failure log shows UC 1008 but not exact cause; repair targets plausible issues, device verification still required. Test new thread routing and handshake using JVM mock WebSocket. iOS stock client directory refresh may require reconnection. LPC chat payload now includes per-thread routing/account host/port. No change to native audio or keepalive implementation.
+
+
+## 0.7.3-uc-diagnostics
+- Added stage-specific, privacy-safe PAL/PBX login diagnostics.
+- Added safe UC RPC denial reasons for SendText/SearchTexts while keeping client-visible error codes unchanged.
+- Added tests for valid per-recipient SendText routing and rejection before SubscribeStatus.
+- No changes to SIP, LPC, TLS, SMS carrier submission policy, or native audio.
+- Device verification pending; see docs/UC-DIAGNOSTICS.md.

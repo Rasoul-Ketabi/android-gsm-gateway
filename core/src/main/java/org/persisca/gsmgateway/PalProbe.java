@@ -88,18 +88,20 @@ public final class PalProbe extends WebSocketServer {
             try{Map<String,String> q=query(h.getResourceDescriptor());if(!"sip".equals(c.getProtocol().getProvidedProtocol())){log.accept("SIP auth rejected: subprotocol");c.close(1008,"SIP authentication failed");}else if(!sip.open(c,q.get("Authorization"),q.get("phoneid")))c.close(1008,"SIP authentication failed");}catch(Exception e){c.close(1008,"Invalid SIP connection");}return;
         }
         if(!"/pbx/ws".equals(path)){c.close(1008,"Unsupported path");return;}
+        log.accept("PAL/PBX WebSocket opened");
         if(sessions.size()+challenges.size()>=8){log.accept("PAL transport limit");c.close(1013,"Busy");return;}
         try{
             Map<String,String> q=query(h.getResourceDescriptor());String tenant=q.getOrDefault("tenant","");
-            if(!user.equals(q.get("login_user"))||!tenant.matches("[A-Za-z0-9._-]{0,64}")){c.close(1008,"Authentication failed");return;}
+            if(!user.equals(q.get("login_user"))||!tenant.matches("[A-Za-z0-9._-]{0,64}")){log.accept("PAL login rejected: account-or-tenant");c.close(1008,"Authentication failed");return;}
             if(q.containsKey("login_password")){
-                if(!MessageDigest.isEqual(password,q.get("login_password").getBytes(StandardCharsets.UTF_8))){c.close(1008,"Authentication failed");return;}
+                if(!MessageDigest.isEqual(password,q.get("login_password").getBytes(StandardCharsets.UTF_8))){log.accept("PAL login rejected: password-mismatch");c.close(1008,"Authentication failed");return;}
+                log.accept("PAL login accepted using direct password");
                 active(c,tenant);
             }else{
                 byte[] nonce=new byte[24];rng.nextBytes(nonce);String n=Base64.getUrlEncoder().withoutPadding().encodeToString(nonce);
                 challenges.put(c,tenant+":"+n);
                 c.send(new JSONObject().put("jsonrpc","2.0").put("method","login_password_required").put("params",new JSONObject().put("nonce",n)).toString());
-                log.accept("PAL nonce challenge issued");
+                log.accept("PAL login challenge issued");
             }
         }catch(Exception e){c.close(1008,"Malformed login");}
     }
@@ -147,19 +149,19 @@ public final class PalProbe extends WebSocketServer {
     @Override public void onMessage(WebSocket c,String s){
         if(uc!=null&&uc.has(c)){uc.receive(c,s);return;}
         if(sip.has(c)){sip.receive(c,s);return;}
-        Object id=JSONObject.NULL;
+        Object id=JSONObject.NULL;String method="unknown";
         try{
             JSONObject req=new JSONObject(s);id=req.opt("id");if(id==null)id=JSONObject.NULL;
             if(!"2.0".equals(req.optString("jsonrpc"))||!(id==JSONObject.NULL||id instanceof String||id instanceof Number)){error(c,JSONObject.NULL,-32600,"Invalid request");return;}
-            String method=req.optString("method");JSONObject p=req.optJSONObject("params");if(p==null)p=new JSONObject();
+            method=req.optString("method");JSONObject p=req.optJSONObject("params");if(p==null)p=new JSONObject();
             String tenant=sessions.get(c);
             if(tenant==null){
                 String challenge=challenges.remove(c);
-                if(challenge==null||!"login".equals(method)){c.close(1008,"Authentication required");return;}
+                if(challenge==null||!"login".equals(method)){log.accept("PAL login rejected: missing challenge or unexpected method");c.close(1008,"Authentication required");return;}
                 int split=challenge.indexOf(':');tenant=challenge.substring(0,split);String nonce=challenge.substring(split+1);
                 String expected=md5((user+":"+nonce+":"+md5(password)).getBytes(StandardCharsets.UTF_8));
-                if(!LpcServer.constant(expected,p.optString("login_password"))){c.close(1008,"Authentication failed");return;}
-                reply(c,id,true);active(c,tenant);return;
+                if(!LpcServer.constant(expected,p.optString("login_password"))){log.accept("PAL login rejected: invalid nonce proof");c.close(1008,"Authentication failed");return;}
+                reply(c,id,true);log.accept("PAL login proof accepted");active(c,tenant);return;
             }
             log.accept("PAL RPC: "+(KNOWN.contains(method)?method:"unknown"));
             Object result;
@@ -173,7 +175,7 @@ public final class PalProbe extends WebSocketServer {
                 default:throw new UnsupportedOperationException();
             }
             if(id!=JSONObject.NULL)reply(c,id,result);
-        }catch(SecurityException e){try{error(c,id,-32001,"Access denied");}catch(Exception ignored){}}
+        }catch(SecurityException e){log.accept("PAL RPC denied: "+method);try{error(c,id,-32001,"Access denied");}catch(Exception ignored){}}
         catch(UnsupportedOperationException e){try{error(c,id,-32601,"Not implemented by GSM Gateway Lab");}catch(Exception ignored){}}
         catch(Exception e){try{error(c,id,-32602,"Invalid request or parameters");}catch(Exception ignored){}}
     }
