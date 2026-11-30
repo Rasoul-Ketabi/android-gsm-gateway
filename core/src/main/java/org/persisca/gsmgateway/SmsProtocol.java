@@ -33,15 +33,15 @@ final class SmsProtocol {
     static String address(String raw){
         String s=raw==null?"":raw.trim();String n=s.replaceAll("[\\s()\\-]","");
         StringBuilder b=new StringBuilder();for(int i=0;i<n.length();i++){char c=n.charAt(i);int d=Character.digit(c,10);b.append(d>=0?(char)('0'+d):c);}
-        n=b.toString();if(n.startsWith("0098")&&n.length()==14)n="+"+n.substring(2);
+        n=b.toString();if(n.startsWith("00")&&n.substring(2).matches("[1-9][0-9]{6,14}"))n="+"+n.substring(2);
         // Keep international and national aliases separate unless the device supplies a verified region.
         if(n.matches("\\+?[0-9]{1,15}"))return n;
         s=s.replaceAll("[\\p{Cntrl}]","").trim();if(s.isEmpty())return "Unknown";return s.length()>80?s.substring(0,80):s;
     }
-    static String thread(String addr){return "sms-"+Base64.getUrlEncoder().withoutPadding().encodeToString(address(addr).getBytes(java.nio.charset.StandardCharsets.UTF_8));}
+    static String thread(String addr){String a=address(addr);return a.matches("\\+?[0-9]{1,15}")?"sms-num-"+a:"sms-"+Base64.getUrlEncoder().withoutPadding().encodeToString(a.getBytes(java.nio.charset.StandardCharsets.UTF_8));}
     static String peerAddress(String id){
         if(!id.startsWith("sms-")||id.length()>500||BUDDY.equals(id))throw new IllegalArgumentException("Invalid SMS thread");
-        String a=new String(Base64.getUrlDecoder().decode(id.substring(4)),java.nio.charset.StandardCharsets.UTF_8);
+        String a=id.startsWith("sms-num-")?id.substring(8):new String(Base64.getUrlDecoder().decode(id.substring(4)),java.nio.charset.StandardCharsets.UTF_8);
         if(!thread(a).equals(id))throw new IllegalArgumentException("Invalid SMS thread");
         return a;
     }

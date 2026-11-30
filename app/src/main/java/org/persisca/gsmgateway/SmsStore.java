@@ -60,12 +60,12 @@ final class SmsStore extends SQLiteOpenHelper implements SmsChat {
     private String ensureThread(SQLiteDatabase d,String addr)throws Exception{
         addr=SmsProtocol.address(addr);String k=fingerprint(d,"thread\0"+addr);ContentValues v=new ContentValues();v.put("peer_key",k);v.put("label",seal(addr));d.insertWithOnConflict("threads",null,v,SQLiteDatabase.CONFLICT_IGNORE);return k;
     }
-    synchronized String addRecipient(String raw)throws Exception{
+    @Override public synchronized String addRecipient(String raw)throws Exception{
         String a=SmsProtocol.address(raw);SmsProtocol.direct(a,"test");ensureThread(getWritableDatabase(),a);return SmsProtocol.thread(a);
     }
     @Override public synchronized Map<String,String> contacts()throws Exception{
-        LinkedHashMap<String,String> out=new LinkedHashMap<>();out.put(SmsProtocol.BUDDY,"New SMS / legacy");
-        try(Cursor c=getReadableDatabase().rawQuery("SELECT label FROM threads ORDER BY rowid DESC LIMIT 500",null)){while(c.moveToNext()){String a=open(c.getString(0));out.put(SmsProtocol.thread(a),a);}}
+        LinkedHashMap<String,String> out=new LinkedHashMap<>();out.put(SmsProtocol.BUDDY,"New SMS (setup)");
+        try(Cursor c=getReadableDatabase().rawQuery("SELECT label FROM threads ORDER BY rowid DESC LIMIT 200",null)){while(c.moveToNext()){String a=open(c.getString(0));out.put(SmsProtocol.thread(a),a);}}
         return out;
     }
     private SecretKey key()throws Exception{
@@ -91,7 +91,7 @@ final class SmsStore extends SQLiteOpenHelper implements SmsChat {
         String owner=fingerprint("owner\0"+tenant+"\0"+vault.prefs.getString("user","1001")+"\0"+vault.get("accountPassword",""));
         String saved=meta("owner");if(saved!=null&&!MessageDigest.isEqual(saved.getBytes(StandardCharsets.UTF_8),owner.getBytes(StandardCharsets.UTF_8)))return false;
         if(saved==null)meta("owner",owner);
-        if(meta("welcome")==null){insert("New SMS: type number: message to start a new conversation. For existing SMS contacts, open their own chat and type only the message.",false,true,null,0,0,null);meta("welcome","1");}
+        if(meta("welcome")==null){insert("New SMS: type a destination phone number only to add a contact. Reconnect UC if it does not appear in Contacts. Open the individual contact to send a message.",false,true,null,0,0,null);meta("welcome","1");}
         return true;
     }
     private Message insert(String text,boolean outgoing,boolean unread,String fp,int kind,int parts,String address)throws Exception{
@@ -128,8 +128,9 @@ final class SmsStore extends SQLiteOpenHelper implements SmsChat {
     }
     @Override public synchronized Message send(String peer,String encoded)throws Exception{
         if(!canSend()||!GatewayService.running||GatewayService.stopping)throw new IllegalStateException();
-        SmsProtocol.Command command=SmsProtocol.BUDDY.equals(peer)?SmsProtocol.parse(encoded):SmsProtocol.direct(SmsProtocol.peerAddress(peer),encoded);
-        if(!SmsProtocol.BUDDY.equals(peer)&&!contacts().containsKey(peer))throw new SecurityException("Unknown SMS contact");
+        if(SmsProtocol.BUDDY.equals(peer))throw new IllegalArgumentException("Select individual SMS contact");
+        SmsProtocol.Command command=SmsProtocol.direct(SmsProtocol.peerAddress(peer),encoded);
+        try(Cursor c=getReadableDatabase().query("threads",new String[]{"peer_key"},"peer_key=?",new String[]{threadKey(command.number)},null,null,null,"1")){if(!c.moveToFirst())throw new SecurityException("Unknown SMS contact");}
         TelephonyManager tm=context.getSystemService(TelephonyManager.class);
         if(tm==null||tm.isEmergencyNumber(command.number))throw new IllegalArgumentException("Emergency number refused");
         int sub=SubscriptionManager.getDefaultSmsSubscriptionId();if(!SubscriptionManager.isValidSubscriptionId(sub))throw new IllegalStateException();

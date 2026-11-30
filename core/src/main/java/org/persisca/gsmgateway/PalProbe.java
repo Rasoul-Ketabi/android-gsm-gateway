@@ -33,7 +33,8 @@ public final class PalProbe extends WebSocketServer {
     public boolean listenerFailed(){return listenerFailed;}
     public void configureSms(SmsChat backend,boolean preview){sms=backend;smsPreview=preview;uc=new UcSmsServer(user,password,backend,log);}
     public boolean smsConnected(){return uc!=null&&uc.connected();}
-    public void publishSms(SmsChat.Message m,boolean push){if(uc==null)return;uc.publish(m);if(push&&lpc!=null)try{if(lpc.hasSmsPeer(user,lastTenant)&&sms.bindOwner(lastTenant)&&lpc.sendSmsNotice(user,lastTenant,m.id,smsPreview?m.text:"New SIM SMS — open SIM SMS chat"))log.accept("LPC SMS notification submitted");}catch(Exception e){log.accept("LPC SMS notification unavailable");}}
+    public void smsDirectoryChanged(String peer){if(uc!=null)uc.directoryChanged(peer);}
+    public void publishSms(SmsChat.Message m,boolean push){if(uc==null)return;uc.publish(m);if(push&&lpc!=null)try{if(lpc.hasSmsPeer(user,lastTenant)&&sms.bindOwner(lastTenant)&&lpc.sendSmsNotice(user,lastTenant,m.id,m.peer,smsPreview?SmsProtocol.peerAddress(m.peer):"SIM SMS",advertisedHost.isEmpty()?getAddress().getAddress().getHostAddress():advertisedHost,getPort(),smsPreview?m.text:"New SIM SMS — open Messages"))log.accept("LPC SMS notification submitted");}catch(Exception e){log.accept("LPC SMS notification unavailable");}}
     public void setAdvertisedHost(String host){advertisedHost=host;}
     private final Map<WebSocket,String> sessions=new ConcurrentHashMap<>();
     private final Map<WebSocket,String> challenges=new ConcurrentHashMap<>();

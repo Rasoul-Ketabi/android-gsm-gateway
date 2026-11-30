@@ -148,11 +148,11 @@ public final class LpcServer implements AutoCloseable {
     public synchronized boolean hasSmsPeer(String account,String tenant){
         Registration r=registration;return peer!=null&&r!=null&&!closed&&r.phone.matches(java.util.regex.Pattern.quote(tenant+"_"+account+"_phone")+"[1-4]_webphone");
     }
-    public synchronized boolean sendSmsNotice(String account,String tenant,long messageId,String body)throws Exception{
+    public synchronized boolean sendSmsNotice(String account,String tenant,long messageId,String thread,String name,String host,int port,String body)throws Exception{
         Peer p=peer;if(!hasSmsPeer(account,tenant)||p==null)return false;
         String bounded=body.length()>500?body.substring(0,500)+"…":body;
-        JSONObject sender=new JSONObject().put("uuid",SmsProtocol.BUDDY).put("uuid2",SmsProtocol.BUDDY).put("deviceName",SmsProtocol.NAME).put("appid","org.persisca.gsmgateway");
-        JSONObject custom=new JSONObject().put("senderUserId",SmsProtocol.BUDDY).put("senderUserName",SmsProtocol.NAME).put("threadId",SmsProtocol.BUDDY).put("tenant",tenant).put("to",account).put("body",bounded).put("messageId",Long.toString(messageId));
+        JSONObject sender=new JSONObject().put("uuid",thread).put("uuid2",thread).put("deviceName",name).put("appid","org.persisca.gsmgateway");
+        JSONObject custom=new JSONObject().put("senderUserId",thread).put("senderUserName",name).put("threadId",thread).put("tenant",tenant).put("to",account).put("host",host).put("pbxPort",Integer.toString(port)).put("body",bounded).put("messageId",Long.toString(messageId));
         JSONObject msg=new JSONObject().put("routing",new JSONObject().put("sender",sender).put("receiver",p.identity)).put("message",bounded).put("custom",custom);
         p.send(request(nextId(),3,msg));return true;
     }

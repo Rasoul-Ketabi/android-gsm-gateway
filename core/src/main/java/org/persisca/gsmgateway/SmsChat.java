@@ -9,6 +9,7 @@ interface SmsChat {
     boolean bindOwner(String tenant)throws Exception;
     List<Message> unread()throws Exception;
     Map<String,String> contacts()throws Exception;
+    String addRecipient(String raw)throws Exception;
     List<Message> history(String peer,int limit,long begin,long end,boolean asc)throws Exception;
     void read(long id)throws Exception;
     Message send(String peer,String encoded)throws Exception;
