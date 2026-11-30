@@ -6,6 +6,18 @@ android {
     externalNativeBuild { cmake { path file('src/main/cpp/CMakeLists.txt'); version '3.22.1' } }
     packaging { jniLibs { useLegacyPackaging = true }; resources { excludes += ['META-INF/versions/9/OSGI-INF/MANIFEST.MF','META-INF/DEPENDENCIES'] } }
     defaultConfig { applicationId 'org.persisca.gsmgateway'; minSdk 30; targetSdk 35; ndk { abiFilters 'armeabi-v7a', 'arm64-v8a' }; versionCode 20; versionName '0.7.1-lpc-recovery' }
+    signingConfigs {
+        debug {
+            def stableStore = System.getenv('GATEWAY_SIGNING_STORE')
+            if (stableStore) {
+                storeFile file(stableStore)
+                storeType 'PKCS12'
+                storePassword System.getenv('GATEWAY_SIGNING_PASSWORD')
+                keyAlias 'gateway'
+                keyPassword System.getenv('GATEWAY_SIGNING_PASSWORD')
+            }
+        }
+    }
     sourceSets { main.java.srcDirs += '../core/src/main/java' }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }

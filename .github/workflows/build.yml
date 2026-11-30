@@ -34,20 +34,44 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Restore original signing key from repository secret if provided
+      - name: Restore persistent signing identity (required)
         shell: bash
         env:
-          ORIGINAL_KEYSTORE_B64: ${{ secrets.GATEWAY_ORIGINAL_DEBUG_KEYSTORE_B64 }}
+          GATEWAY_SECRET_JSON: ${{ secrets.GATEWAY_SIGNING_BUNDLE }}
         run: |
           set -euo pipefail
-          if [[ -z "$ORIGINAL_KEYSTORE_B64" ]]; then
-            echo "::warning::Original debug key not configured. Candidate will be tested but must pass checkpoint signature gate before release."
-            exit 0
+          if [[ -z "$GATEWAY_SECRET_JSON" ]]; then
+            echo "::error::Set repository Actions secret GATEWAY_SIGNING_BUNDLE before running this workflow. No ephemeral signing key is allowed."
+            exit 1
           fi
           umask 077
-          mkdir -p "$HOME/.android"
-          printf '%s' "$ORIGINAL_KEYSTORE_B64" | base64 --decode > "$HOME/.android/debug.keystore"
-          keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey >/dev/null
+          python3 - <<'PY'
+          import os, json, base64, re
+          from pathlib import Path
+          bundle = json.loads(os.environ["GATEWAY_SECRET_JSON"])
+          password = bundle["password"]
+          if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", password):
+              raise SystemExit("Invalid signing bundle password format")
+          print("::add-mask::" + password, flush=True)
+          key = Path(os.environ["RUNNER_TEMP"]) / "gateway-stable.p12"
+          key.write_bytes(base64.b64decode(bundle["keystore_b64"], validate=True))
+          key.chmod(0o600)
+          with open(os.environ["GITHUB_ENV"], "a") as out:
+              out.write("GATEWAY_SIGNING_STORE=" + str(key) + "\n")
+              out.write("GATEWAY_SIGNING_PASSWORD=" + password + "\n")
+          PY
+      - name: Verify private key matches pinned public certificate
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected=$(tr -d '[:space:]' < signing/certificate.sha256)
+          actual=$(keytool -exportcert -alias gateway -keystore "$GATEWAY_SIGNING_STORE" -storetype PKCS12 -storepass:env GATEWAY_SIGNING_PASSWORD | sha256sum | cut -d' ' -f1)
+          [[ "$expected" =~ ^[a-f0-9]{64}$ ]]
+          if [[ "$actual" != "$expected" ]]; then
+            echo "::error::Signing key does not match the pinned Gateway certificate."
+            exit 1
+          fi
+          echo "Persistent Gateway signer verified: $actual"
       - run: gradle :app:testDebugUnitTest :app:assembleDebug --no-daemon
       - name: Verify ARM32 and ARM64 WebRTC native library in APK
         run: |
@@ -63,29 +87,29 @@ jobs:
                   assert native in z.namelist(), f'Missing {native}'
                   print(native, z.getinfo(native).file_size)
           PY
+      - name: Verify APK uses the persistent Gateway signer
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected=$(tr -d '[:space:]' < signing/certificate.sha256)
+          signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          mapfile -t apks < <(find app/build/outputs/apk/debug -type f -name '*.apk')
+          test "${#apks[@]}" -eq 1
+          report=$("$signer" verify --print-certs "${apks[0]}")
+          actual=$(printf '%s\n' "$report" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          count=$(printf '%s\n' "$report" | grep -c '^Signer #[0-9]* certificate SHA-256 digest:')
+          test "$count" -eq 1
+          test "$actual" = "$expected"
+          echo "APK signer verified: $actual"
       - uses: actions/upload-artifact@v4
         with:
           name: android-gsm-gateway-probe-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
-      - name: Verify upgrade signer against V0.6.0 checkpoint
+      - name: Remove temporary private keystore
+        if: always()
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/checkpoint-apk"
-          gh release download v0.6.0-persistent-lan --repo "$GITHUB_REPOSITORY" --pattern 'Android-GSM-Gateway-0.6.0-persistent-lan.apk' --dir "$RUNNER_TEMP/checkpoint-apk"
-          SIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
-          old=$("$SIGNER" verify --print-certs "$RUNNER_TEMP/checkpoint-apk/Android-GSM-Gateway-0.6.0-persistent-lan.apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
-          new=$("$SIGNER" verify --print-certs app/build/outputs/apk/debug/*.apk | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
-          test -n "$old" && test -n "$new"
-          echo "Checkpoint signer SHA256: $old"
-          echo "Candidate signer SHA256: $new"
-          if [[ "$old" != "$new" ]]; then
-            echo "::error::Upgrade signing mismatch. Do not uninstall the existing app. Original signing key is required to publish an in-place upgrade."
-            exit 1
-          fi
+        run: rm -f "$RUNNER_TEMP/gateway-stable.p12"
 
   publish:
     needs: android
@@ -123,4 +147,4 @@ jobs:
           cp FULL-CONTEXT.md HANDOFF.md CHANGELOG.md dist/
           printf 'version=%s\ncommit=%s\nrun=%s\n' "$VERSION" "$GITHUB_SHA" "$GITHUB_RUN_ID" > dist/BUILD-INFO.txt
           (cd dist && sha256sum ./*.apk ./*.zip ./*.md ./BUILD-INFO.txt > SHA256SUMS.txt)
-          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Android GSM Gateway $VERSION" --prerelease --notes "Experimental cellular control, Exynos AP PCM and opt-in SIM SMS bridge. Actual audio, SMS and LPC regression require real-device validation. Android runtime compatibility is not verified by CI. See FULL-CONTEXT.md and HANDOFF.md. Signing certificate SHA-256 checked against V0.6.0 checkpoint before publication."
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Android GSM Gateway $VERSION" --prerelease --notes "Experimental cellular control, Exynos AP PCM and opt-in SIM SMS bridge. Actual audio, SMS and LPC regression require real-device validation. Android runtime compatibility is not verified by CI. See FULL-CONTEXT.md and HANDOFF.md. APK signature checked against the new persistent pinned certificate before publication. One-time clean installation required when migrating from 0.6.0; future releases retain this signer."
