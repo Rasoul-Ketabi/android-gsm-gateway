@@ -27,6 +27,7 @@ public final class PalProbe extends WebSocketServer {
     private final Consumer<String> log;
     private final LpcServer lpc;
     private final SipLab sip;
+    private final ExecutorService wakeWorker=Executors.newSingleThreadExecutor();
     private UcSmsServer uc;private SmsChat sms;private boolean smsPreview;
     private String advertisedHost="";private volatile boolean listenerFailed;
     public boolean listenerFailed(){return listenerFailed;}
@@ -179,13 +180,23 @@ public final class PalProbe extends WebSocketServer {
     public void configureMedia(LabMedia.Factory factory){sip.configure(factory,advertisedHost.isEmpty()?getAddress().getAddress().getHostAddress():advertisedHost);}
     public void configureGsm(GsmControl control,LabMedia.Factory factory){sip.configureGsm(control,factory);}
     public void cellularState(String id,int state){sip.gsmState(id,state);}
-    public boolean cellularIncoming(String id,String caller){return sip.gsmIncoming(id,caller);}
+    public boolean lpcConnected(){return lpc!=null&&lpc.connected();}
+    public void restoreLpcTenant(String tenant){if(tenant!=null)lastTenant=tenant;}
+    public boolean cellularIncoming(String id,String caller){
+        // Foreground and locked iPhone share one real call ID; no synthetic periodic notifications.
+        String p=lpc==null?null:lpc.authorizedPhone();String tenant=lastTenant;
+        if(p==null||!ownPhone(tenant,p)||!lpc.connected())return sip.gsmIncoming(id,caller);
+        String safe=GsmControl.ordinaryNumber(caller)?caller:"anonymous",pn=UUID.randomUUID().toString().replace("-","");
+        if(!sip.beginWake(id,safe,p,pn))return false;
+        // Keep socket I/O off Android main/Telecom thread.
+        try{wakeWorker.execute(()->{try{if(!lpc.wakeCall(p,user,tenant,safe,pn,advertisedHost.isEmpty()?getAddress().getAddress().getHostAddress():advertisedHost,getPort(),sip.issue(p)))log.accept("LPC wake unavailable; trying registered SIP");sip.tryWakeNow(p);}catch(Exception e){log.accept("LPC wake failed; trying registered SIP");sip.tryWakeNow(p);}});return true;}catch(RejectedExecutionException e){sip.abandonWake(id);return false;}
+    }
     public boolean hangupLabOnly(){return sip.labHangup();}
     public boolean hasMainRegistration(){return sip.hasMainRegistration();}
     public boolean answerAudio(){return sip.answer();}
     public boolean dialAudio(){return sip.dial();}
     public boolean hangupAudio(){return sip.hangup();}
-    public void shutdownMedia(){if(uc!=null)uc.shutdown();sip.shutdown();}
+    public void shutdownMedia(){wakeWorker.shutdownNow();if(uc!=null)uc.shutdown();sip.shutdown();}
     public boolean sendTest(boolean call)throws Exception{return lpc!=null&&lpc.sendTest(call,user,lastTenant,advertisedHost.isEmpty()?getAddress().getAddress().getHostAddress():advertisedHost,getPort());}
     @Override public void onMessage(WebSocket c,java.nio.ByteBuffer b){c.close(1003,"Text only");}
     @Override public void onClose(WebSocket c,int code,String reason,boolean remote){if(uc!=null&&uc.has(c)){uc.close(c);log.accept("UC session closed: "+code);return;}boolean wasSip=sip.has(c);sip.close(c);sessions.remove(c);challenges.remove(c);String safe=Arrays.asList("SIP authentication failed","Invalid SIP connection","Unsupported path","Authentication failed","Malformed login","Authentication required","Invalid SIP request","SIP authentication required").contains(reason)?reason:"";log.accept((wasSip?"SIP":"PAL/WSS")+" session closed: "+code+(safe.isEmpty()?"":" ("+safe+")"));}

@@ -16,7 +16,7 @@ public final class GatewayService extends Service {
     private static final String CHANNEL="gateway-running";
     static volatile GatewayService current;
     static volatile String status="Stopped",address="",endpoint="";
-    static volatile boolean running,stopping,registered,smsConnected;
+    static volatile boolean running,stopping,registered,smsConnected,lpcConnected;
     private final Handler main=new Handler(Looper.getMainLooper());
     private final ExecutorService io=Executors.newSingleThreadExecutor();
     private volatile boolean ending,busy;
@@ -71,7 +71,7 @@ public final class GatewayService extends Service {
         if(ending||cfg==null||identity==null)return;
         InetAddress a=LanSelector.choose(this,cfg);
         if(Objects.equals(a,bound)&&pal!=null&&!pal.listenerFailed()){
-            registered=pal.hasMainRegistration();smsConnected=pal.smsConnected();
+            registered=pal.hasMainRegistration();smsConnected=pal.smsConnected();lpcConnected=pal.lpcConnected();
             if(mdns!=null&&!mdns.getHostName().equalsIgnoreCase(cfg.host+".")){state("Hostname conflict — reconnect or use manual LAN DNS");}
             return;
         }
@@ -81,7 +81,7 @@ public final class GatewayService extends Service {
         try{
             nextLpc=new LpcServer(a,cfg.lpcPort,identity.tls,this::log);
             nextPal=new PalProbe(new InetSocketAddress(a,cfg.port),identity.tls,cfg.user,cfg.password,cfg.wifi,identity.spki,nextLpc,this::log);
-            nextPal.setAdvertisedHost(cfg.host);byte[] key=new SettingsVault(this).sipSecret();try{nextPal.configureGrantKey(key);}finally{Arrays.fill(key,(byte)0);}
+            nextPal.setAdvertisedHost(cfg.host);try{String tenant=new LpcIdentityStore(this,cfg,identity.spki).restore(nextLpc);if(tenant!=null){nextPal.restoreLpcTenant(tenant);log("LPC authorization restored for same account and TLS identity");}}catch(Exception e){log("LPC saved authorization unavailable; re-login once");}byte[] key=new SettingsVault(this).sipSecret();try{nextPal.configureGrantKey(key);}finally{Arrays.fill(key,(byte)0);}
             if(new SettingsVault(this).prefs.getBoolean("smsReceive",false))nextPal.configureSms(SmsStore.get(this),new SettingsVault(this).prefs.getBoolean("smsPreview",false));
             nextPal.configureMedia(()->new RtcLab(getApplicationContext(),this::log,cfg.source,cfg.rate));
             if(cfg.cellular)nextPal.configureGsm(cellular,()->new RtcLab(getApplicationContext(),this::log,cfg.source,cfg.rate,true,cfg.backend!=0,cfg.backend==2));
@@ -106,7 +106,7 @@ public final class GatewayService extends Service {
     private static javax.jmdns.ServiceInfo ServiceInfoCreate(String label,int port){return javax.jmdns.ServiceInfo.create("_gsmgateway._tcp.local.",label,port,"GSM Gateway");}
     private void releaseListeners(){
         try{mainSync(()->cellular.disable());}catch(Exception ignored){}
-        PalProbe old=pal;LpcServer lp=lpc;pal=null;lpc=null;bound=null;address="";registered=false;smsConnected=false;
+        PalProbe old=pal;LpcServer lp=lpc;pal=null;lpc=null;bound=null;address="";registered=false;smsConnected=false;lpcConnected=false;
         if(old!=null){try{old.shutdownMedia();}catch(Exception ignored){}try{old.stop(1000);}catch(Exception ignored){}}
         if(lp!=null)lp.close();
         if(mdns!=null){try{mdns.close();}catch(Exception ignored){}mdns=null;}

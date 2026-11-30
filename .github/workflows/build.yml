@@ -34,6 +34,20 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+      - name: Restore original signing key from repository secret if provided
+        shell: bash
+        env:
+          ORIGINAL_KEYSTORE_B64: ${{ secrets.GATEWAY_ORIGINAL_DEBUG_KEYSTORE_B64 }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$ORIGINAL_KEYSTORE_B64" ]]; then
+            echo "::warning::Original debug key not configured. Candidate will be tested but must pass checkpoint signature gate before release."
+            exit 0
+          fi
+          umask 077
+          mkdir -p "$HOME/.android"
+          printf '%s' "$ORIGINAL_KEYSTORE_B64" | base64 --decode > "$HOME/.android/debug.keystore"
+          keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey >/dev/null
       - run: gradle :app:testDebugUnitTest :app:assembleDebug --no-daemon
       - name: Verify ARM32 and ARM64 WebRTC native library in APK
         run: |

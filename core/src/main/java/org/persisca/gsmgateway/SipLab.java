@@ -24,6 +24,7 @@ final class SipLab {
     synchronized void configureGsm(GsmControl g,LabMedia.Factory m){gsm=g;gsmMedia=m;}
     synchronized boolean labHangup(){return call!=null&&call.gsmId==null&&hangup();}
     synchronized void gsmState(String id,int state){
+        if(state==3||state==2)abandonWake(id);
         Dialog d=call;if(d==null||!id.equals(d.gsmId))return;
         if(state==3){d.gsmEnded=true;hangup();return;}
         if(d.incoming&&state==1&&"gsm-dialing".equals(d.state)){d.socket.send(response(d.request,180,"Ringing",localContact()));return;}
@@ -33,8 +34,14 @@ final class SipLab {
     private String host="gateway.invalid";
     private final ScheduledExecutorService timer=Executors.newSingleThreadScheduledExecutor();
     private Dialog call;
+    private static final class PendingWake{final String gsmId,caller,phone,pnId;PendingWake(String g,String c,String p,String n){gsmId=g;caller=c;phone=p;pnId=n;}}
+    private PendingWake pendingWake;
+    synchronized boolean beginWake(String id,String caller,String phone,String pnId){if(call!=null||pendingWake!=null||gsm==null||gsmMedia==null)return false;PendingWake p=new PendingWake(id,caller,phone,pnId);pendingWake=p;timer.schedule(()->{synchronized(this){if(pendingWake==p){pendingWake=null;log.accept("LPC call wake expired without SIP registration");}}},30,TimeUnit.SECONDS);return true;}
+    synchronized void tryWakeNow(String phone){resumeWake(phone);}
+    synchronized void abandonWake(String id){if(pendingWake!=null&&pendingWake.gsmId.equals(id))pendingWake=null;}
+    private void resumeWake(String phone){PendingWake p=pendingWake;if(p==null||!p.phone.equals(phone))return;if(dialInternal(p.gsmId,p.caller,p.phone,p.pnId)){pendingWake=null;log.accept("LPC call resumed after authenticated SIP registration");}}
     synchronized void configure(LabMedia.Factory f,String h){mediaFactory=f;host=h;}
-    synchronized void shutdown(){finish();timer.shutdownNow();}
+    synchronized void shutdown(){pendingWake=null;finish();timer.shutdownNow();}
     int peerCount(){return peers.size();}
     private static final class Grant {
         final String phone;final long expires;
@@ -118,7 +125,7 @@ final class SipLab {
                     String clean=contact.replaceAll("(?i);expires=[0-9]+","");
                     contacts.get(c).put(from,clean);if(!from.endsWith("~video"))lastMainRegister.put(c,androidFreeNow());
                     c.send(response(r,200,"OK","Contact: "+clean+";expires="+exp+"\r\nExpires: "+exp+"\r\n"));
-                    log.accept(from.endsWith("~video")?"SIP video registration acknowledged (no media)":"SIP REGISTER acknowledged");return;
+                    log.accept(from.endsWith("~video")?"SIP video registration acknowledged (no media)":"SIP REGISTER acknowledged");if(!from.endsWith("~video"))resumeWake(from);return;
                 case "OPTIONS":
                     c.send(response(r,200,"OK","Allow: REGISTER, OPTIONS, INVITE, ACK, CANCEL, BYE\r\n"));return;
                 case "INVITE":
@@ -138,7 +145,7 @@ final class SipLab {
 
     private static final class Dialog {
         final WebSocket socket;final boolean incoming; final String id;
-        Request request;LabMedia media;String state,local,remote,target,branch,gsmId;boolean gsmEnded,gsmAnswered,rejectGsm;int cseq=1;
+        Request request;LabMedia media;String state,local,remote,target,branch,gsmId,pnId;boolean gsmEnded,gsmAnswered,rejectGsm;int cseq=1;
         Dialog(WebSocket s,boolean in,String i){socket=s;incoming=in;id=i;}
     }
     private boolean matches(WebSocket c,Request r){return call!=null&&call.socket==c&&call.id.equals(r.one("call-id"));}
@@ -155,7 +162,7 @@ final class SipLab {
     private void incoming(WebSocket c,Request r){
         String number=sipUser(r.uri);boolean real=!"1000".equals(number);
         if(real&&(gsm==null||gsmMedia==null||!GsmControl.ordinaryNumber(number))){c.send(response(r,404,"Number Not Enabled",""));return;}
-        if(call!=null){c.send(response(r,486,"Busy Here",""));return;}
+        if(call!=null||pendingWake!=null){c.send(response(r,486,"Busy Here",""));return;}
         if(mediaFactory==null||!r.one("content-type").toLowerCase(Locale.ROOT).startsWith("application/sdp")||!audioSdp(r.body)||r.one("contact").isEmpty()){c.send(response(r,488,"Not Acceptable Here",""));return;}
         Dialog d=new Dialog(c,true,r.one("call-id"));d.request=r;d.state="ringing";d.remote=r.one("from");
         String to=r.one("to");d.local=to.toLowerCase(Locale.ROOT).contains(";tag=")?to:to+";tag="+UUID.nameUUIDFromBytes(d.id.getBytes(StandardCharsets.UTF_8)).toString().replace("-","");
@@ -176,25 +183,26 @@ final class SipLab {
     }
     private void ackDeadline(Dialog d){timer.schedule(()->{synchronized(this){if(call==d&&"answered".equals(d.state)){log.accept("SIP ACK timeout");finish();}}},32,TimeUnit.SECONDS);}
     synchronized boolean dial(){return dialInternal(null,"1000");}
-    private boolean dialInternal(String gsmId,String caller){
-        if(call!=null||mediaFactory==null||(gsmId!=null&&gsmMedia==null))return false;
+    private boolean dialInternal(String gsmId,String caller){return dialInternal(gsmId,caller,null,null);}
+    private boolean dialInternal(String gsmId,String caller,String requiredPhone,String pnId){
+        if(call!=null||(pendingWake!=null&&pnId==null)||mediaFactory==null||(gsmId!=null&&gsmMedia==null))return false;
         WebSocket socket=null;String phone=null,contact=null;long newest=Long.MIN_VALUE;
         outer:for(Map.Entry<WebSocket,Map<String,Long>> e:registered.entrySet()){
             for(Map.Entry<String,Long> r:e.getValue().entrySet()){
-                if(r.getKey().endsWith("~video")||r.getValue()<=androidFreeNow()||!e.getKey().isOpen())continue;
+                if(r.getKey().endsWith("~video")||(requiredPhone!=null&&!requiredPhone.equals(r.getKey()))||r.getValue()<=androidFreeNow()||!e.getKey().isOpen())continue;
                 Map<String,String> cs=contacts.get(e.getKey());if(cs==null||cs.get(r.getKey())==null)continue;
                 long stamp=lastMainRegister.getOrDefault(e.getKey(),0L);if(socket==null||stamp>newest){socket=e.getKey();phone=r.getKey();contact=cs.get(phone);newest=stamp;}
             }
         }
         if(socket==null)return false;
-        Dialog d=new Dialog(socket,false,tag()+"@"+host);d.state="preparing";d.gsmId=gsmId;d.local="<sip:"+caller+"@"+host+">;tag="+tag();d.remote="<sip:"+phone+"@"+host+">";d.target=uri(contact);d.branch="z9hG4bK"+tag();call=d;
+        Dialog d=new Dialog(socket,false,tag()+"@"+host);d.state="preparing";d.gsmId=gsmId;d.pnId=pnId;d.local="<sip:"+caller+"@"+host+">;tag="+tag();d.remote="<sip:"+phone+"@"+host+">";d.target=uri(contact);d.branch="z9hG4bK"+tag();call=d;
         try{d.media=(d.gsmId==null?mediaFactory:gsmMedia).create();d.media.offer(new LabMedia.Result(){
             public void ready(String sdp){synchronized(SipLab.this){if(call!=d)return;try{d.socket.send(wire(d,"INVITE",d.cseq,d.branch,sdp));d.state="calling";log.accept(d.gsmId==null?"SIP outgoing INVITE sent to foreground iPhone":"Cellular ringing mirrored to registered iPhone");timer.schedule(()->{synchronized(SipLab.this){if(call==d&&"calling".equals(d.state)){hangup();}}},35,TimeUnit.SECONDS);}catch(Exception e){finish();}}}
             public void failed(){synchronized(SipLab.this){if(call==d)finish();}}
         });return true;}catch(Throwable e){finish();return false;}
     }
     private String wire(Dialog d,String method,int seq,String branch,String sdp){
-        return method+" "+d.target+" SIP/2.0\r\nVia: SIP/2.0/WSS "+host+";branch="+branch+"\r\nMax-Forwards: 70\r\nFrom: "+d.local+"\r\nTo: "+d.remote+"\r\nCall-ID: "+d.id+"\r\nCSeq: "+seq+" "+method+"\r\n"+localContact()+(sdp.isEmpty()?"":"Content-Type: application/sdp\r\n")+"Content-Length: "+sdp.getBytes(StandardCharsets.UTF_8).length+"\r\n\r\n"+sdp;
+        return method+" "+d.target+" SIP/2.0\r\nVia: SIP/2.0/WSS "+host+";branch="+branch+"\r\nMax-Forwards: 70\r\nFrom: "+d.local+"\r\nTo: "+d.remote+"\r\nCall-ID: "+d.id+"\r\nCSeq: "+seq+" "+method+"\r\n"+localContact()+("INVITE".equals(method)&&d.pnId!=null?"X-PN-ID: "+d.pnId+"\r\n":"")+(sdp.isEmpty()?"":"Content-Type: application/sdp\r\n")+"Content-Length: "+sdp.getBytes(StandardCharsets.UTF_8).length+"\r\n\r\n"+sdp;
     }
     private void receiveResponse(WebSocket c,String raw){
         Dialog d=call;if(d==null||d.incoming||d.socket!=c)return;
