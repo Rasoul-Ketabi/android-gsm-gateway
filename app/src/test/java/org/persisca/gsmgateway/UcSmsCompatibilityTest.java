@@ -26,10 +26,10 @@ public class UcSmsCompatibilityTest {
             switch(m.getName()){case "isOpen":return !closed;case "send":if(a[0] instanceof String)wire.add(new JSONObject((String)a[0]));return null;case "close":closed=true;return null;case "hashCode":return System.identityHashCode(p);case "equals":return p==a[0];default:return null;}
         });
         JSONObject last(){return wire.get(wire.size()-1);}
-        JSONObject result(int id){for(JSONObject o:wire)if(o.optInt("id",-1)==id)return o.getJSONObject("result");throw new AssertionError("missing result");}
+        JSONObject result(int id)throws JSONException{for(JSONObject o:wire)if(o.optInt("id",-1)==id)return o.getJSONObject("result");throw new AssertionError("missing result");}
     }
     private String md5(String s)throws Exception{StringBuilder b=new StringBuilder();for(byte v:MessageDigest.getInstance("MD5").digest(s.getBytes(StandardCharsets.UTF_8)))b.append(String.format(Locale.ROOT,"%02x",v&255));return b.toString();}
-    private void rpc(UcSmsServer u,Peer p,int id,String method,JSONObject params){u.receive(p.socket,new JSONObject().put("jsonrpc","2.0").put("id",id).put("method",method).put("params",params).toString());}
+    private void rpc(UcSmsServer u,Peer p,int id,String method,JSONObject params)throws JSONException{u.receive(p.socket,new JSONObject().put("jsonrpc","2.0").put("id",id).put("method",method).put("params",params).toString());}
     @Test public void actualNonceFlowAndSeparateChats()throws Exception{
         Fake db=new Fake();UcSmsServer u=new UcSmsServer("1001","password-1234".getBytes(StandardCharsets.UTF_8),db,s->{});
         Peer first=new Peer(),other=new Peer(),auth=new Peer();
