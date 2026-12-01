@@ -41,7 +41,7 @@ final class UcSmsServer {
         for(Map.Entry<String,String> e:chat.contacts().entrySet()){
             String p=SmsProtocol.internalPeer(e.getKey());
             String fallback=SmsProtocol.BUDDY.equals(p)?e.getValue():SmsProtocol.peerAddress(p);
-            out.put(p,names.getOrDefault(fallback,fallback));
+            out.put(p,SmsProtocol.BUDDY.equals(p)?fallback:ContactIdentity.display(names,fallback));
         }
         return out;
     }
@@ -99,7 +99,7 @@ final class UcSmsServer {
         avatarStatus(param,t,peer,name,false);
         notify(c,"StatusNotified",obj("users",new JSONArray().put(obj("sender",SmsProtocol.sender(t,SmsProtocol.wirePeer(peer)),"client_param",param))));
     }
-    private void status(WebSocket c,String t,String peer)throws Exception{String internal=SmsProtocol.internalPeer(peer);String name=directory(t).get(internal);if(name==null&&!SmsProtocol.BUDDY.equals(internal)){String number=SmsProtocol.peerAddress(internal);name=phonebook==null?number:phonebook.names(t).getOrDefault(number,number);}if(name!=null)sendStatus(c,t,internal,name);}
+    private void status(WebSocket c,String t,String peer)throws Exception{String internal=SmsProtocol.internalPeer(peer);String name=directory(t).get(internal);if(name==null&&!SmsProtocol.BUDDY.equals(internal)){String number=SmsProtocol.peerAddress(internal);name=new ContactIdentity(phonebook).display(t,number);}if(name!=null)sendStatus(c,t,internal,name);}
     private static long parseTime(String value,long fallback){try{if(value==null||value.isEmpty()||value.equals("null"))return fallback;try{return Long.parseLong(value);}catch(NumberFormatException ignored){}java.text.SimpleDateFormat f=new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss",Locale.ROOT);f.setTimeZone(TimeZone.getTimeZone("UTC"));return f.parse(value).getTime();}catch(Exception e){return fallback;}}
     synchronized void receive(WebSocket c,String wire){
         String tenant=sessions.get(c);if(tenant==null){try{JSONObject q=new JSONObject(wire);if("Logout".equals(q.optString("method"))){c.close(1000,"Logout");return;}}catch(Exception ignored){}reject(c,"RPC before authentication");return;}

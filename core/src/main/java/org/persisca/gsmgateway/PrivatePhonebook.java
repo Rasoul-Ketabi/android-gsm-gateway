@@ -44,11 +44,11 @@ final class PrivatePhonebook {
     }
     synchronized Map<String,String> names(String tenant)throws Exception{
         JSONArray a=load(tenant);if(cachedNames!=null)return cachedNames;
-        Map<String,String> out=new LinkedHashMap<>();
+        Map<String,String> out=new LinkedHashMap<>();Set<String> ambiguous=new HashSet<>();
         for(int i=0;i<a.length();i++){
             JSONObject o=a.getJSONObject(i),info=o.getJSONObject("info");String name=o.getString("display_name");
-            for(String n:numbers(info))out.putIfAbsent(n,name);
-        }cachedNames=Collections.unmodifiableMap(out);return cachedNames;
+            for(String n:numbers(info)){String old=out.putIfAbsent(n,name);if(old!=null&&!old.equals(name))ambiguous.add(n);}
+        }for(String n:ambiguous)out.remove(n);cachedNames=Collections.unmodifiableMap(out);return cachedNames;
     }
     synchronized String photo(String tenant,String number)throws Exception{
         JSONArray a=load(tenant);

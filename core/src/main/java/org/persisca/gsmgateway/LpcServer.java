@@ -160,10 +160,11 @@ public final class LpcServer implements AutoCloseable {
         p.send(request(nextId(),3,msg));return true;
     }
     /** Send an actual incoming call wakeup, correlated with the future INVITE. */
-    public synchronized boolean wakeCall(String phone,String account,String tenant,String caller,String pnId,String host,int port,String grant)throws Exception{
+    public synchronized boolean wakeCall(String phone,String account,String tenant,String caller,String pnId,String host,int port,String grant)throws Exception{return wakeCall(phone,account,tenant,caller,caller,pnId,host,port,grant);}
+    public synchronized boolean wakeCall(String phone,String account,String tenant,String caller,String displayName,String pnId,String host,int port,String grant)throws Exception{
         Peer p=peer;Registration r=registration;if(p==null||closed||r==null||!r.phone.equals(phone))return false;
         JSONObject sender=new JSONObject().put("uuid","gsm-gateway").put("uuid2","gsm-gateway").put("deviceName","GSM Gateway").put("appid","org.persisca.gsmgateway");
-        JSONObject custom=new JSONObject().put("x_pn-id",pnId).put("x_from",caller).put("x_displayname",caller).put("x_to",account).put("x_tenant",tenant).put("x_host",host).put("pbxPort",Integer.toString(port)).put("x_port",Integer.toString(port)).put("x_phone.id",phone).put("x_auth",grant).put("x_sip.wss.port",Integer.toString(port));
+        JSONObject custom=new JSONObject().put("x_pn-id",pnId).put("x_from",caller).put("x_displayname",displayName).put("x_to",account).put("x_tenant",tenant).put("x_host",host).put("pbxPort",Integer.toString(port)).put("x_port",Integer.toString(port)).put("x_phone.id",phone).put("x_auth",grant).put("x_sip.wss.port",Integer.toString(port));
         JSONObject msg=new JSONObject().put("routing",new JSONObject().put("sender",sender).put("receiver",p.identity)).put("message","Incoming SIM call").put("custom",custom);
         p.send(request(nextId(),3,msg));log.accept("LPC real incoming call wake sent");return true;
     }

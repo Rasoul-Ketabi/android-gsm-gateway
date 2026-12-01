@@ -5,7 +5,7 @@ android {
     ndkVersion '27.2.12479018'
     externalNativeBuild { cmake { path file('src/main/cpp/CMakeLists.txt'); version '3.22.1' } }
     packaging { jniLibs { useLegacyPackaging = true }; resources { excludes += ['META-INF/versions/9/OSGI-INF/MANIFEST.MF','META-INF/DEPENDENCIES'] } }
-    defaultConfig { applicationId 'org.persisca.gsmgateway'; minSdk 30; targetSdk 35; ndk { abiFilters 'armeabi-v7a', 'arm64-v8a' }; versionCode 29; versionName '0.8.0-handset-call-ui' }
+    defaultConfig { applicationId 'org.persisca.gsmgateway'; minSdk 30; targetSdk 35; ndk { abiFilters 'armeabi-v7a', 'arm64-v8a' }; versionCode 30; versionName '0.8.1-contact-resolver' }
     signingConfigs {
         debug {
             def stableStore = System.getenv('GATEWAY_SIGNING_STORE')

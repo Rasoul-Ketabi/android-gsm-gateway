@@ -30,15 +30,22 @@ public final class PalProbe extends WebSocketServer {
     private final ExecutorService wakeWorker=Executors.newSingleThreadExecutor();
     private UcSmsServer uc;private SmsChat sms;private boolean smsPreview;
     private PrivatePhonebook phonebook;
+    private volatile ContactIdentity identities=new ContactIdentity(null);
     void configureAvatars(AvatarProvider provider){if(uc!=null)uc.configureAvatars(provider);}
-    void configurePhonebook(PrivatePhonebook value){phonebook=value;if(uc!=null)uc.configurePhonebook(value);}
+    void configurePhonebook(PrivatePhonebook value){phonebook=value;identities=new ContactIdentity(value);if(uc!=null)uc.configurePhonebook(value);}
     private String advertisedHost="";private volatile boolean listenerFailed,palReached;
     boolean palReached(){return palReached;}
     public boolean listenerFailed(){return listenerFailed;}
     public void configureSms(SmsChat backend,boolean preview){sms=backend;smsPreview=preview;uc=new UcSmsServer(user,password,backend,log);uc.configurePhonebook(phonebook);}
     public boolean smsConnected(){return uc!=null&&uc.connected();}
     public void smsDirectoryChanged(String peer){if(uc!=null)uc.directoryChanged(peer);}
-    public void publishSms(SmsChat.Message m,boolean push){if(uc==null)return;uc.publish(m);if(push&&lpc!=null)try{if(lpc.hasSmsPeer(user,lastTenant)&&sms.bindOwner(lastTenant)&&lpc.sendSmsNotice(user,lastTenant,m.id,SmsProtocol.wirePeer(m.peer),smsPreview?SmsProtocol.peerAddress(m.peer):"SIM SMS",advertisedHost.isEmpty()?getAddress().getAddress().getHostAddress():advertisedHost,getPort(),smsPreview?m.text:"New SIM SMS — open Messages"))log.accept("LPC SMS notification submitted");}catch(Exception e){log.accept("LPC SMS notification unavailable");}}
+    public void publishSms(SmsChat.Message m,boolean push){
+        if(uc==null)return;uc.publish(m);
+        if(push&&lpc!=null)try{
+            String tenant=lastTenant;
+            if(lpc.hasSmsPeer(user,tenant)&&sms.bindOwner(tenant)&&lpc.sendSmsNotice(user,tenant,m.id,SmsProtocol.wirePeer(m.peer),ContactIdentity.smsNoticeName(identities,tenant,SmsProtocol.peerAddress(m.peer),smsPreview),advertisedHost.isEmpty()?getAddress().getAddress().getHostAddress():advertisedHost,getPort(),smsPreview?m.text:"New SIM SMS — open Messages"))log.accept("LPC SMS notification submitted");
+        }catch(Exception e){log.accept("LPC SMS notification unavailable");}
+    }
     public void setAdvertisedHost(String host){advertisedHost=host;}
     private volatile LanPolicy lanPolicy;
     void restrictLan(LanPolicy policy){lanPolicy=policy;}
@@ -57,6 +64,10 @@ public final class PalProbe extends WebSocketServer {
         super(bind,2,Collections.singletonList(new Draft_6455(Collections.emptyList(),Arrays.asList(new org.java_websocket.protocols.Protocol("sip"),new org.java_websocket.protocols.Protocol("")),65536)));
         if(!(bind.getAddress() instanceof Inet4Address)||!(bind.getAddress().isSiteLocalAddress()||bind.getAddress().isLoopbackAddress())||!user.matches("[A-Za-z0-9._-]{1,64}")||password.length()<12)throw new IllegalArgumentException("Invalid lab account or LAN address");
         this.user=user;this.password=password.getBytes(StandardCharsets.UTF_8);this.ssid=ssid;this.spki=spki;this.lpc=lpc;this.log=log;this.sip=new SipLab(log);
+        sip.configureCallerNames((phone,caller)->{
+            String tenant=ContactIdentity.tenantForPhone(phone,user);
+            return tenant==null?caller:identities.callName(tenant,caller);
+        });
         setWebSocketFactory(new DefaultSSLWebSocketServerFactory(tls));setConnectionLostTimeout(30);setMaxPendingConnections(16);
     }
     public static Identity identity(InputStream in,char[] pass)throws Exception{
@@ -141,7 +152,7 @@ public final class PalProbe extends WebSocketServer {
                 // Only expose display names through the same authenticated private account.
                 String id=users.optString(i),number;
                 try{number=SmsProtocol.peerAddress(SmsProtocol.internalPeer(id));}catch(IllegalArgumentException ex){number=SmsProtocol.identity(id);}
-                String name=contactNames.get(number);
+                String name=contactNames.containsKey(SmsProtocol.identity(number))?ContactIdentity.display(contactNames,number):null;
                 if(name==null&&sms!=null&&sms.bindOwner(tenant)&&sms.contacts().containsKey(SmsProtocol.thread(number)))name=number;
                 for(int j=0;j<names.length();j++)row.put("name".equals(names.getString(j))&&name!=null?name:"");
                 out.put(row);continue;}
@@ -226,11 +237,13 @@ public final class PalProbe extends WebSocketServer {
     public boolean cellularIncoming(String id,String caller){
         // Foreground and locked iPhone share one real call ID; no synthetic periodic notifications.
         String p=lpc==null?null:lpc.authorizedPhone();String tenant=lastTenant;
-        if(p==null||!ownPhone(tenant,p)||!lpc.connected())return sip.gsmIncoming(id,caller);
-        String safe=GsmControl.ordinaryNumber(caller)?caller:"anonymous",pn=UUID.randomUUID().toString().replace("-","");
-        if(!sip.beginWake(id,safe,p,pn))return false;
+        String safe=ContactIdentity.callerNumber(caller);
+        if(p==null||!ownPhone(tenant,p)||!lpc.connected())return sip.gsmIncoming(id,safe);
+        String pn=UUID.randomUUID().toString().replace("-","");
+        String name=identities.callName(tenant,safe);
+        if(!sip.beginWake(id,safe,p,pn,name))return false;
         // Keep socket I/O off Android main/Telecom thread.
-        try{wakeWorker.execute(()->{try{if(!lpc.wakeCall(p,user,tenant,safe,pn,advertisedHost.isEmpty()?getAddress().getAddress().getHostAddress():advertisedHost,getPort(),sip.issue(p)))log.accept("LPC wake unavailable; trying registered SIP");sip.tryWakeNow(p);}catch(Exception e){log.accept("LPC wake failed; trying registered SIP");sip.tryWakeNow(p);}});return true;}catch(RejectedExecutionException e){sip.abandonWake(id);return false;}
+        try{wakeWorker.execute(()->{try{if(!lpc.wakeCall(p,user,tenant,safe,name,pn,advertisedHost.isEmpty()?getAddress().getAddress().getHostAddress():advertisedHost,getPort(),sip.issue(p)))log.accept("LPC wake unavailable; trying registered SIP");sip.tryWakeNow(p);}catch(Exception e){log.accept("LPC wake failed; trying registered SIP");sip.tryWakeNow(p);}});return true;}catch(RejectedExecutionException e){sip.abandonWake(id);return false;}
     }
     public boolean hangupLabOnly(){return sip.labHangup();}
     public boolean hasMainRegistration(){return sip.hasMainRegistration();}
