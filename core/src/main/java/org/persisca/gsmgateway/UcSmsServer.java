@@ -50,10 +50,26 @@ final class UcSmsServer {
     private final Map<WebSocket,String> sessions=new HashMap<>();
     private final Set<WebSocket> paths=new HashSet<>();
     private final Set<WebSocket> ready=new HashSet<>();
+    private final Map<WebSocket,Long> lastActivity=new HashMap<>();
+    private final java.util.function.LongSupplier monotonic;
+    private static long monotonicMs(){return System.nanoTime()/1000000L;}
     private long failureWindow;private int failures;
     private void reject(WebSocket c,String why){log.accept("UC authentication rejected: "+why);c.close(1008,"UC authentication failed");}
     private final SecureRandom rng=new SecureRandom();
-    UcSmsServer(String u,byte[] p,SmsChat c,Consumer<String> logger){user=u;password=p.clone();chat=c;log=logger;}
+    UcSmsServer(String u,byte[] p,SmsChat c,Consumer<String> logger){this(u,p,c,logger,UcSmsServer::monotonicMs);}
+    UcSmsServer(String u,byte[] p,SmsChat c,Consumer<String> logger,java.util.function.LongSupplier clock){user=u;password=p.clone();chat=c;log=logger;monotonic=clock;}
+    synchronized boolean fresh(String tenant){
+        long now=monotonic.getAsLong();
+        for(WebSocket c:ready)if(c.isOpen()&&tenant.equals(sessions.get(c))&&SmsNotificationRouter.fresh(now,lastActivity.getOrDefault(c,-1L)))return true;
+        return false;
+    }
+    synchronized void retireStale(String tenant){
+        long now=monotonic.getAsLong();
+        for(WebSocket c:new ArrayList<>(ready))if(tenant.equals(sessions.get(c))&&!SmsNotificationRouter.fresh(now,lastActivity.getOrDefault(c,-1L))){
+            ready.remove(c);lastActivity.remove(c);
+            if(c.isOpen())c.close(1001,"Reconnect chat");
+        }
+    }
     synchronized boolean has(WebSocket c){return paths.contains(c);}
     synchronized boolean connected(){return !ready.isEmpty();}
     private static String md5(byte[] b)throws Exception{StringBuilder out=new StringBuilder();for(byte v:MessageDigest.getInstance("MD5").digest(b))out.append(String.format(Locale.ROOT,"%02x",v&255));return out.toString();}
@@ -138,6 +154,8 @@ final class UcSmsServer {
                 case "Logout":reply(c,id,obj());c.close(1000,"Logout");return;
                 default:error(c,id,-32601,"Unsupported UC method");return;
             }
+            // Successful authenticated application RPC, not TCP pong or server transmission.
+            if(ready.contains(c))lastActivity.put(c,monotonic.getAsLong());
             reply(c,id,result);
             if("SubscribeStatus".equals(method)){selfAvatar(c,tenant);for(Map.Entry<String,String> e:directory(tenant).entrySet())sendStatus(c,tenant,e.getKey(),e.getValue());}
         }catch(SecurityException e){
@@ -153,10 +171,19 @@ final class UcSmsServer {
     }
     private void requireReady(WebSocket c){if(!ready.contains(c))throw denied("chat-not-ready");}
     synchronized void directoryChanged(String peer){for(WebSocket c:new ArrayList<>(ready)){String t=sessions.get(c);if(t!=null&&c.isOpen())try{status(c,t,peer);}catch(Exception ignored){}}}
-    synchronized boolean publish(SmsChat.Message m){
-        boolean sent=false;for(WebSocket c:new ArrayList<>(ready)){String t=sessions.get(c);if(t!=null&&c.isOpen())try{status(c,t,m.peer);notify(c,"RecvText",SmsProtocol.incoming(m,t));sent=true;}catch(Exception ignored){}}
-        return sent;
+    synchronized boolean publish(SmsChat.Message m){return publish(m,null);}
+    synchronized boolean publish(SmsChat.Message m,String tenant){
+        for(WebSocket c:new ArrayList<>(ready)){
+            String t=sessions.get(c);if(t==null||(tenant!=null&&!tenant.equals(t))||!c.isOpen())continue;
+            try{
+                status(c,t,m.peer);
+                if(!c.isOpen())continue;
+                c.send(obj("jsonrpc","2.0","method","RecvText","params",SmsProtocol.incoming(m,t)).toString());
+                return true;
+            }catch(Exception ignored){}
+        }
+        return false;
     }
-    synchronized void close(WebSocket c){paths.remove(c);ready.remove(c);String t=sessions.remove(c);if(t!=null&&avatars!=null&&!sessions.containsValue(t))try{avatars.revoke(t);}catch(Exception ignored){}}
-    synchronized void shutdown(){if(avatars!=null)for(String t:new HashSet<>(sessions.values()))try{avatars.revoke(t);}catch(Exception ignored){}for(WebSocket c:new ArrayList<>(paths))try{c.close(1001,"Gateway stopped");}catch(Exception ignored){}paths.clear();sessions.clear();ready.clear();nonces.clear();Arrays.fill(password,(byte)0);}
+    synchronized void close(WebSocket c){paths.remove(c);ready.remove(c);lastActivity.remove(c);String t=sessions.remove(c);if(t!=null&&avatars!=null&&!sessions.containsValue(t))try{avatars.revoke(t);}catch(Exception ignored){}}
+    synchronized void shutdown(){if(avatars!=null)for(String t:new HashSet<>(sessions.values()))try{avatars.revoke(t);}catch(Exception ignored){}for(WebSocket c:new ArrayList<>(paths))try{c.close(1001,"Gateway stopped");}catch(Exception ignored){}paths.clear();sessions.clear();ready.clear();lastActivity.clear();nonces.clear();Arrays.fill(password,(byte)0);}
 }

@@ -149,7 +149,7 @@ public final class LpcServer implements AutoCloseable {
     }
     /** Existing authenticated LPC channel, real SMS notification. No call marker. */
     public synchronized boolean hasSmsPeer(String account,String tenant){
-        Registration r=registration;return peer!=null&&r!=null&&!closed&&r.phone.matches(java.util.regex.Pattern.quote(tenant+"_"+account+"_phone")+"[1-4]_webphone");
+        Registration r=registration;return peer!=null&&!peer.socket.isClosed()&&r!=null&&!closed&&r.phone.matches(java.util.regex.Pattern.quote(tenant+"_"+account+"_phone")+"[1-4]_webphone");
     }
     public synchronized boolean sendSmsNotice(String account,String tenant,long messageId,String thread,String name,String host,int port,String body)throws Exception{
         Peer p=peer;if(!hasSmsPeer(account,tenant)||p==null)return false;

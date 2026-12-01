@@ -29,6 +29,7 @@ public final class PalProbe extends WebSocketServer {
     private final SipLab sip;
     private final ExecutorService wakeWorker=Executors.newSingleThreadExecutor();
     private UcSmsServer uc;private SmsChat sms;private boolean smsPreview;
+    private final SmsNotificationRouter smsRouter=new SmsNotificationRouter();
     private PrivatePhonebook phonebook;
     private volatile ContactIdentity identities=new ContactIdentity(null);
     void configureAvatars(AvatarProvider provider){if(uc!=null)uc.configureAvatars(provider);}
@@ -40,11 +41,24 @@ public final class PalProbe extends WebSocketServer {
     public boolean smsConnected(){return uc!=null&&uc.connected();}
     public void smsDirectoryChanged(String peer){if(uc!=null)uc.directoryChanged(peer);}
     public void publishSms(SmsChat.Message m,boolean push){
-        if(uc==null)return;uc.publish(m);
-        if(push&&lpc!=null)try{
-            String tenant=lastTenant;
-            if(lpc.hasSmsPeer(user,tenant)&&sms.bindOwner(tenant)&&lpc.sendSmsNotice(user,tenant,m.id,SmsProtocol.wirePeer(m.peer),ContactIdentity.smsNoticeName(identities,tenant,SmsProtocol.peerAddress(m.peer),smsPreview),advertisedHost.isEmpty()?getAddress().getAddress().getHostAddress():advertisedHost,getPort(),smsPreview?m.text:"New SIM SMS — open Messages"))log.accept("LPC SMS notification submitted");
-        }catch(Exception e){log.accept("LPC SMS notification unavailable");}
+        if(uc==null)return;
+        String tenant=lastTenant;
+        boolean lpcAvailable=false;
+        if(push&&lpc!=null)try{lpcAvailable=lpc.hasSmsPeer(user,tenant)&&sms.bindOwner(tenant);}catch(Exception ignored){}
+        final boolean useLpc=lpcAvailable;
+        // Only compare channels belonging to the same authenticated tenant.
+        SmsNotificationRouter.Route route=smsRouter.route(m.id,push,uc.fresh(tenant),useLpc,
+            ()->uc.publish(m,useLpc?tenant:null),
+            ()->{
+                try{
+                    if(!lpc.sendSmsNotice(user,tenant,m.id,SmsProtocol.wirePeer(m.peer),ContactIdentity.smsNoticeName(identities,tenant,SmsProtocol.peerAddress(m.peer),smsPreview),advertisedHost.isEmpty()?getAddress().getAddress().getHostAddress():advertisedHost,getPort(),smsPreview?m.text:"New SIM SMS — open Messages"))return false;
+                    // Do not also deliver RecvText through a suspended socket.
+                    // On next foreground sign-in GetUnreadText retrieves the stored message.
+                    uc.retireStale(tenant);
+                    return true;
+                }catch(Exception e){log.accept("LPC SMS notification unavailable");return false;}
+            });
+        log.accept("SMS notification route: "+route.name());
     }
     public void setAdvertisedHost(String host){advertisedHost=host;}
     private volatile LanPolicy lanPolicy;
