@@ -94,11 +94,16 @@ public final class GatewayService extends Service {
     }
     private void reconcile()throws Exception{
         if(ending||cfg==null||identity==null)return;
-        InetAddress a=LanSelector.choose(this,cfg);
-        android.net.Network wifiNetwork=LanSelector.wifiNetwork(this,a);
-        boolean hotspot=LanSelector.isSoftAp(this,a);
-        LanPolicy policy=LanSelector.policy(a);
-        if(policy==null)a=null;
+        InetAddress found;android.net.Network foundWifi;boolean foundHotspot;LanPolicy foundPolicy;
+        try{
+            found=LanSelector.choose(this,cfg);foundWifi=LanSelector.wifiNetwork(this,found);
+            foundHotspot=LanSelector.isSoftAp(this,found);foundPolicy=LanSelector.policy(found);
+        }catch(Exception e){
+            releaseListeners();if(firewall!=null){firewallActive=false;try{firewall.apply(null);}catch(Exception ignored){}}
+            log("LAN security: invalid interface or subnet");state("Waiting for valid private LAN");return;
+        }
+        final LanPolicy policy=foundPolicy;final android.net.Network wifiNetwork=foundWifi;final boolean hotspot=foundHotspot;
+        final InetAddress a=policy==null?null:found;
         if(firewall!=null&&(!Objects.equals(policy,boundPolicy)||!firewallActive||android.os.SystemClock.elapsedRealtime()-firewallCheck>=30000)){
             try{if(!Objects.equals(policy,boundPolicy)||!firewallActive)firewall.apply(policy);firewall.verify(policy);firewallActive=true;firewallCheck=android.os.SystemClock.elapsedRealtime();securityStatus=policy==null?"Root firewall blocking traffic until LAN ready":"Root firewall verified for selected LAN";}
             catch(Exception e){firewallActive=false;securityStatus="Root firewall verification failed; listeners stopped";releaseListeners();try{firewall.apply(null);}catch(Exception ignored){}log("LAN security: root firewall unavailable");state("Root firewall unavailable");return;}
