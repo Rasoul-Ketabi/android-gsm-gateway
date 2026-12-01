@@ -14,7 +14,8 @@ final class AvatarHttps implements AutoCloseable{
     private final AvatarTickets tickets=new AvatarTickets();
     private final Set<Socket> clients=ConcurrentHashMap.newKeySet();
     private final ThreadPoolExecutor workers=new ThreadPoolExecutor(4,4,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(8));
-    private final String base;
+    private final String base;private volatile LanPolicy lanPolicy;
+    void restrictLan(LanPolicy p){lanPolicy=p;}
     private final Consumer<String> log;
     private volatile boolean closed;
     private boolean reported;
@@ -32,7 +33,9 @@ final class AvatarHttps implements AutoCloseable{
     void start(){
         Thread accept=new Thread(()->{
             while(!closed)try{
-                Socket s=server.accept();s.setSoTimeout(3500);clients.add(s);
+                Socket s=server.accept();
+                if(lanPolicy!=null&&!lanPolicy.allows(s.getInetAddress())){s.close();continue;}
+                s.setSoTimeout(3500);clients.add(s);
                 if(closed){drop(s);break;}
                 try{workers.execute(()->serve(s));}catch(RejectedExecutionException e){drop(s);}
             }catch(IOException e){if(!closed)log.accept("Avatar HTTPS accept unavailable");break;}

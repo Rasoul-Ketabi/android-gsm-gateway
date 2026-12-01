@@ -7,6 +7,13 @@ import java.util.*;
 final class LanSelector {
     private static boolean usable(InetAddress a){return a instanceof Inet4Address&&a.isSiteLocalAddress()&&!a.isLoopbackAddress();}
     private static boolean lanInterface(String name){return name.matches("(?i)(wlan|swlan|ap|softap|wifi|eth|rndis|usb)[0-9._-]*");}
+    static LanPolicy policy(InetAddress address)throws Exception{
+        if(!usable(address))return null;
+        NetworkInterface ni=NetworkInterface.getByInetAddress(address);
+        if(ni==null||!ni.isUp()||!lanInterface(ni.getName()))return null;
+        for(InterfaceAddress ia:ni.getInterfaceAddresses())if(address.equals(ia.getAddress()))return new LanPolicy(address.getHostAddress(),ia.getNetworkPrefixLength(),ni.getName());
+        return null;
+    }
     static Network wifiNetwork(Context c,InetAddress address){
         if(address==null)return null;
         ConnectivityManager cm=c.getSystemService(ConnectivityManager.class);
@@ -23,7 +30,7 @@ final class LanSelector {
         return ni!=null&&ni.isUp()&&ni.getName().matches("(?i)(wlan|swlan|ap|softap|wifi)[0-9._-]*");
     }
     static InetAddress choose(Context c,GatewayConfig cfg)throws Exception{
-        if(!cfg.automatic){if(!cfg.ip.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}"))throw new IllegalArgumentException("Numeric IPv4 required");InetAddress a=InetAddress.getByName(cfg.ip);if(!usable(a))throw new IllegalArgumentException("Private LAN IPv4 required");return a;}
+        if(!cfg.automatic){if(!cfg.ip.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}"))throw new IllegalArgumentException("Numeric IPv4 required");InetAddress a=InetAddress.getByName(cfg.ip);if(!usable(a))throw new IllegalArgumentException("Private LAN IPv4 required");return policy(a)==null?null:a;}
         ConnectivityManager cm=c.getSystemService(ConnectivityManager.class);
         // Prefer the active Wi-Fi Network if Android exposes multiple Wi-Fi links.
         // Never use mobile or VPN as the Gateway LAN.

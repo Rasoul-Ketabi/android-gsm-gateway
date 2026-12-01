@@ -13,8 +13,9 @@ final class LocalAvatars implements AvatarProvider,AutoCloseable {
     private final AvatarHttps http;
     private final Consumer<String> log;
     private boolean issued;
-    LocalAvatars(InetAddress address,String host,SSLContext tls,PrivatePhonebook book,Consumer<String> logger)throws Exception{
-        this.book=book;log=logger;http=new AvatarHttps(address,host,tls,logger);http.start();
+    LocalAvatars(InetAddress address,String host,SSLContext tls,PrivatePhonebook book,Consumer<String> logger)throws Exception{this(address,host,tls,book,logger,null);}
+    LocalAvatars(InetAddress address,String host,SSLContext tls,PrivatePhonebook book,Consumer<String> logger,LanPolicy policy)throws Exception{
+        this.book=book;log=logger;http=new AvatarHttps(address,host,tls,logger);http.restrictLan(policy);http.start();
     }
     public String url(String tenant,String peer,String name,boolean self)throws Exception{
         String number=self?"":SmsProtocol.BUDDY.equals(peer)?"":SmsProtocol.peerAddress(SmsProtocol.internalPeer(peer));

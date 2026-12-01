@@ -16,8 +16,9 @@ import java.util.function.Consumer;
 final class RtcLab implements LabMedia {
     private static boolean initialized;
     private final Context context;
-    private String hotspotAddress="";
+    private String hotspotAddress="";private LanPolicy lanPolicy;
     RtcLab onLan(java.net.InetAddress address,boolean hotspot){if(hotspot)hotspotAddress=address.getHostAddress();return this;}
+    RtcLab restrictLan(LanPolicy policy){lanPolicy=policy;return this;}
     private final Consumer<String> log;
     private final CrashTrace trace;
     private final int inputSource,forcedRate;
@@ -126,12 +127,12 @@ final class RtcLab implements LabMedia {
         adm.setMicrophoneMute(controlOnly&&!rootMode);adm.setSpeakerMute(controlOnly&&!rootMode);
         step("create peer connection factory");
         PeerConnectionFactory.Builder fb=PeerConnectionFactory.builder().setAudioDeviceModule(adm);
-        if(!hotspotAddress.isEmpty()){
+        if(lanPolicy!=null||!hotspotAddress.isEmpty()){
             PeerConnectionFactory.Options options=new PeerConnectionFactory.Options();
             // SoftAP may not be represented by an Android ConnectivityManager Network.
-            options.disableNetworkMonitor=true;
-            options.networkIgnoreMask=(1<<2)|(1<<3)|(1<<4);
-            fb.setOptions(options);log.accept("WebRTC SoftAP interface discovery enabled");
+            options.disableNetworkMonitor=!hotspotAddress.isEmpty();
+            options.networkIgnoreMask=(1<<2)|(1<<3)|(1<<4)|64|128|256|512|1024;
+            fb.setOptions(options);if(!hotspotAddress.isEmpty())log.accept("WebRTC SoftAP interface discovery enabled");
         }
         factory=fb.createPeerConnectionFactory();
         PeerConnection.RTCConfiguration cfg=new PeerConnection.RTCConfiguration(Collections.emptyList());
@@ -185,7 +186,8 @@ final class RtcLab implements LabMedia {
         if(closed||pc==null||gathering==null||pc.iceGatheringState()!=PeerConnection.IceGatheringState.COMPLETE)return;
         SessionDescription d=pc.getLocalDescription();if(d==null)return;
         Result r=gathering;gathering=null;main.removeCallbacks(timeout);
-        String sdp=hotspotAddress.isEmpty()?d.description:LanIce.forAddress(d.description,hotspotAddress);
+        String selected=lanPolicy==null?hotspotAddress:lanPolicy.address;
+        String sdp=selected.isEmpty()?d.description:LanIce.forAddress(d.description,selected);
         if(!sdp.contains("a=candidate:")){log.accept("No local ICE candidate"+(hotspotAddress.isEmpty()?"":" for SoftAP interface"));r.failed();return;}
         reportDirection("local",sdp);if(!AudioSdp.bidirectional(sdp)){log.accept("Local SDP not bidirectional; refusing one-way lab call");r.failed();return;}step("ICE gathered; SDP ready");log.accept("WebRTC SDP ready (ICE gathered)");r.ready(sdp);
     }
@@ -196,14 +198,18 @@ final class RtcLab implements LabMedia {
         try{if(answer)pc.createAnswer(o,c);else pc.createOffer(o,c);}catch(Throwable e){log.accept("Create SDP failed: "+e.getClass().getSimpleName());cb.failed();}
     }
     public void offer(Result cb){probeThen(true,cb,()->create(false,cb));}
-    public void answer(String sdp,Result cb){
+    private String checkedRemote(String sdp,Result cb){
+        try{return lanPolicy==null?sdp:lanPolicy.remote(sdp);}catch(IllegalArgumentException e){log.accept("LAN security: remote SDP rejected");cb.failed();return null;}
+    }
+    public void answer(String raw,Result cb){
+        String sdp=checkedRemote(raw,cb);if(sdp==null)return;
         if(!AudioSdp.bidirectional(sdp)){log.accept("Remote offer is not bidirectional audio");cb.failed();return;}
         probeThen(false,cb,()->{try{reportDirection("remote offer",sdp);step("apply remote SDP offer");pc.setRemoteDescription(new Observer(){
             public void onSetSuccess(){main.post(()->{if(!closed){try{attachAnswerTrack();create(true,cb);}catch(Throwable e){log.accept("Offered audio binding failed: "+e.getClass().getSimpleName());cb.failed();}}});}
             public void onSetFailure(String e){fail(cb);}
         },new SessionDescription(SessionDescription.Type.OFFER,sdp));
     }catch(Throwable e){log.accept("WebRTC answer init failed: "+e.getClass().getSimpleName());cb.failed();}});}
-    public void remoteAnswer(String sdp,Result cb){main.post(()->{if(closed||pc==null){cb.failed();return;}reportDirection("remote answer",sdp);if(!AudioSdp.bidirectional(sdp)){log.accept("Remote answer not bidirectional");cb.failed();return;}step("apply remote SDP answer");try{pc.setRemoteDescription(new Observer(){
+    public void remoteAnswer(String raw,Result cb){main.post(()->{if(closed||pc==null){cb.failed();return;}String sdp=checkedRemote(raw,cb);if(sdp==null)return;reportDirection("remote answer",sdp);if(!AudioSdp.bidirectional(sdp)){log.accept("Remote answer not bidirectional");cb.failed();return;}step("apply remote SDP answer");try{pc.setRemoteDescription(new Observer(){
         public void onSetSuccess(){main.post(()->{if(!closed)cb.ready("");});}
         public void onSetFailure(String e){fail(cb);}
     },new SessionDescription(SessionDescription.Type.ANSWER,sdp));}catch(Throwable e){log.accept("Remote SDP answer failed: "+e.getClass().getSimpleName());cb.failed();}});}

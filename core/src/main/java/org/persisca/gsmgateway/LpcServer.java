@@ -15,6 +15,8 @@ import org.json.*;
 public final class LpcServer implements AutoCloseable {
     private static final int MAX = 65536;
     private final SSLServerSocket listener;
+    private volatile LanPolicy lanPolicy;
+    void restrictLan(LanPolicy p){lanPolicy=p;}
     private final Consumer<String> log;
     private final ExecutorService workers = Executors.newFixedThreadPool(4);
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
@@ -54,6 +56,7 @@ public final class LpcServer implements AutoCloseable {
             log.accept("LPC TLS listener ready on "+port());
             while(!closed){try{
                 SSLSocket s=(SSLSocket)listener.accept();
+                if(lanPolicy!=null&&!lanPolicy.allows(s.getInetAddress())){s.close();log.accept("LAN security: nonlocal LPC peer rejected");continue;}
                 if(sockets.size()>=3){s.close();continue;}
                 sockets.add(s);workers.execute(()->serve(s));
             }catch(IOException|RejectedExecutionException e){if(!closed)log.accept("LPC accept failed");}}

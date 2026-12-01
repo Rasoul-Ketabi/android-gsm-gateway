@@ -40,6 +40,8 @@ public final class PalProbe extends WebSocketServer {
     public void smsDirectoryChanged(String peer){if(uc!=null)uc.directoryChanged(peer);}
     public void publishSms(SmsChat.Message m,boolean push){if(uc==null)return;uc.publish(m);if(push&&lpc!=null)try{if(lpc.hasSmsPeer(user,lastTenant)&&sms.bindOwner(lastTenant)&&lpc.sendSmsNotice(user,lastTenant,m.id,SmsProtocol.wirePeer(m.peer),smsPreview?SmsProtocol.peerAddress(m.peer):"SIM SMS",advertisedHost.isEmpty()?getAddress().getAddress().getHostAddress():advertisedHost,getPort(),smsPreview?m.text:"New SIM SMS — open Messages"))log.accept("LPC SMS notification submitted");}catch(Exception e){log.accept("LPC SMS notification unavailable");}}
     public void setAdvertisedHost(String host){advertisedHost=host;}
+    private volatile LanPolicy lanPolicy;
+    void restrictLan(LanPolicy policy){lanPolicy=policy;}
     private final Map<WebSocket,String> sessions=new ConcurrentHashMap<>();
     private final Map<WebSocket,String> challenges=new ConcurrentHashMap<>();
     private final SecureRandom rng=new SecureRandom();
@@ -87,6 +89,7 @@ public final class PalProbe extends WebSocketServer {
     }
     @Override public void onStart(){log.accept("WSS listener ready");}
     @Override public void onOpen(WebSocket c,ClientHandshake h){
+        if(lanPolicy!=null&&!lanPolicy.allows(c.getRemoteSocketAddress())){log.accept("LAN security: nonlocal WSS peer rejected");c.close(1008,"Local network required");return;}
         if(getConnections().size()>18){log.accept("WSS global connection limit");c.close(1013,"Busy");return;}
         String path=h.getResourceDescriptor().split("\\?",2)[0];
         if("/uc/wssep".equals(path)||"/uc/ws".equals(path)){if(uc==null){c.close(1008,"SMS disabled");return;}uc.open(c,h.getResourceDescriptor());return;}
