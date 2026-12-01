@@ -23,8 +23,15 @@ public final class GatewayCallActivity extends Activity {
         getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);getWindow().getDecorView().setSystemUiVisibility(0);
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setBackgroundColor(BG);
         LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setGravity(Gravity.CENTER_HORIZONTAL);root.setPadding(dp(24),dp(24),dp(24),dp(24));scroll.addView(root);setContentView(scroll);
+        if(Build.VERSION.SDK_INT>=35){
+            root.setOnApplyWindowInsetsListener((v,insets)->{
+                android.graphics.Insets bars=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
+                v.setPadding(dp(24)+bars.left,dp(24)+bars.top,dp(24)+bars.right,dp(24)+bars.bottom);return insets;
+            });
+            root.requestApplyInsets();
+        }
         TextView tag=text("CELLULAR  /  SIM",12,MUTED);tag.setLetterSpacing(.15f);root.addView(tag);
-        state=text("",17,MUTED);state.setPadding(0,dp(18),0,dp(16));root.addView(state);
+        state=text("",17,MUTED);state.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_NONE);state.setPadding(0,dp(18),0,dp(16));root.addView(state);
         avatar=text("",44,INK);avatar.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));avatar.setBackground(shape(0xff304c4d,90));
         root.addView(avatar,new LinearLayout.LayoutParams(dp(104),dp(104)));
         title=text("",32,INK);title.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));title.setMaxLines(2);title.setPadding(0,dp(18),0,dp(3));root.addView(title);
@@ -45,12 +52,12 @@ public final class GatewayCallActivity extends Activity {
     private void toast(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
     private void safe(Runnable r){try{r.run();}catch(Exception e){toast("Call control unavailable");}signature="";refresh();}
     private LinearLayout row(LinearLayout parent){LinearLayout r=new LinearLayout(this);r.setGravity(Gravity.CENTER);r.setOrientation(0);parent.addView(r,new LinearLayout.LayoutParams(-1,-2));return r;}
-    private void action(LinearLayout row,String glyph,String label,int color,Runnable click){
+    private void action(LinearLayout row,int glyph,String label,int color,Runnable click){
         LinearLayout group=new LinearLayout(this);group.setOrientation(1);group.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams gp=new LinearLayout.LayoutParams(0,-2,1);gp.setMargins(dp(4),dp(8),dp(4),dp(8));row.addView(group,gp);
-        Button b=new Button(this);b.setText(glyph);b.setTextSize(27);b.setTextColor(INK);b.setAllCaps(false);b.setPadding(0,0,0,0);b.setMinHeight(0);b.setMinimumHeight(0);b.setBackground(shape(color,44));b.setContentDescription(label);group.addView(b,new LinearLayout.LayoutParams(dp(76),dp(76)));
+        ImageButton b=new ImageButton(this);b.setImageResource(glyph);b.setScaleType(ImageView.ScaleType.FIT_CENTER);b.setPadding(dp(23),dp(23),dp(23),dp(23));b.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33ffffff),shape(color,44),null));b.setContentDescription(label);group.addView(b,new LinearLayout.LayoutParams(dp(76),dp(76)));
         TextView t=text(label,14,INK);t.setPadding(0,dp(8),0,dp(4));group.addView(t);
-        b.setOnClickListener(v->safe(click));t.setOnClickListener(v->safe(click));
+        b.setOnClickListener(v->safe(click));
     }
     private void refresh(){
         Call c=GatewayInCallService.selected();if(c==null){finish();return;}
@@ -66,13 +73,13 @@ public final class GatewayCallActivity extends Activity {
         boolean muted=audio!=null&&audio.isMuted(),speaker=audio!=null&&audio.getRoute()==CallAudioState.ROUTE_SPEAKER;
         String key=System.identityHashCode(c)+":"+s+":"+bridged+":"+muted+":"+speaker+":"+keypad;
         if(key.equals(signature))return;signature=key;controls.removeAllViews();keys.removeAllViews();
-        if(ring){LinearLayout r=row(controls);action(r,"✕","Decline",RED,()->GatewayInCallService.perform(c,"decline"));action(r,"☎","Answer",GREEN,()->GatewayInCallService.perform(c,"answer"));return;}
+        if(ring){LinearLayout r=row(controls);action(r,R.drawable.ic_call_end,"Decline",RED,()->GatewayInCallService.perform(c,"decline"));action(r,R.drawable.ic_phone_notification,"Answer",GREEN,()->GatewayInCallService.perform(c,"answer"));return;}
         if(!bridged&&s==Call.STATE_ACTIVE){
-            LinearLayout r=row(controls);action(r,muted?"×":"●",muted?"Unmute":"Mute",muted?GREEN:SURFACE,()->GatewayInCallService.mute(!muted));
-            action(r,"◖))","Speaker",speaker?GREEN:SURFACE,()->GatewayInCallService.speaker(!speaker));
-            action(r,"⠿","Keypad",keypad?GREEN:SURFACE,()->keypad=!keypad);
+            LinearLayout r=row(controls);action(r,muted?R.drawable.ic_call_mute:R.drawable.ic_call_mic,muted?"Unmute":"Mute",muted?GREEN:SURFACE,()->GatewayInCallService.mute(!muted));
+            action(r,R.drawable.ic_call_speaker,"Speaker",speaker?GREEN:SURFACE,()->GatewayInCallService.speaker(!speaker));
+            action(r,R.drawable.ic_call_keypad,"Keypad",keypad?GREEN:SURFACE,()->keypad=!keypad);
             if(keypad)for(String line:new String[]{"123","456","789","*0#"}){LinearLayout k=row(keys);for(char digit:line.toCharArray()){Button b=new Button(this);b.setText(String.valueOf(digit));b.setTextSize(22);b.setTextColor(INK);b.setBackground(shape(SURFACE,12));LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(48),1);lp.setMargins(dp(3),dp(3),dp(3),dp(3));k.addView(b,lp);b.setOnClickListener(v->safe(()->{if(CellularController.owns(c)&&c.getState()==Call.STATE_ACTIVE){c.playDtmfTone(digit);main.postDelayed(()->{try{c.stopDtmfTone();}catch(Exception ignored){}},180);}}));}}
         }
-        LinearLayout end=row(controls);action(end,"✕","End call",RED,()->GatewayInCallService.perform(c,"end"));
+        LinearLayout end=row(controls);action(end,R.drawable.ic_call_end,"End call",RED,()->GatewayInCallService.perform(c,"end"));
     }
 }

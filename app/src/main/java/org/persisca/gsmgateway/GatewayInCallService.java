@@ -52,7 +52,11 @@ public final class GatewayInCallService extends InCallService {
     }
     private PendingIntent intent(Call c,String action,int code){
         Intent i=new Intent(this,GatewayCallActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        if(action!=null)i.putExtra("callToken",ids.get(c)).putExtra("callAction",action);
+        if(action!=null){
+            String token=ids.get(c);
+            i.setData(android.net.Uri.parse("gsmgateway-call:"+token+":"+action));
+            i.putExtra("callToken",token).putExtra("callAction",action);
+        }
         return PendingIntent.getActivity(this,code,i,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
     }
     private void updateNotice(){

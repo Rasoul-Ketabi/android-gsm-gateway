@@ -11,5 +11,19 @@ public class SipLabTest {
  @Test public void tokenUnique(){SipLab lab=new SipLab(x->{});String a=lab.issue("a"),b=lab.issue("a");assertTrue(a.startsWith("Bearer "));assertNotEquals(a,b);}
 
  @Test public void sdpBodyLength(){String sdp="v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=fingerprint:sha-256 AA:BB\r\na=ice-ufrag:abc\r\n";SipLab.Request r=new SipLab.Request(req("INVITE","Content-Type: application/sdp\r\n",sdp));assertEquals(sdp,r.body);assertTrue(SipLab.audioSdp(r.body));String ans=SipLab.response(r,200,"OK","",sdp);assertTrue(ans.endsWith(sdp));assertTrue(ans.contains("Content-Length: "+sdp.getBytes(java.nio.charset.StandardCharsets.UTF_8).length+"\r\n"));}
+ @Test public void handsetAnswerAbandonsPendingWakeWithoutEndingGsm(){
+    SipLab lab=new SipLab(x->{});java.util.concurrent.atomic.AtomicInteger remoteEnds=new java.util.concurrent.atomic.AtomicInteger();
+    lab.configureGsm(new GsmControl(){
+        public boolean place(String id,String n){return true;}
+        public void answer(String id){}
+        public void end(String id,boolean reject){remoteEnds.incrementAndGet();}
+    },()->null);
+    try{
+        assertTrue(lab.beginWake("first","anonymous","phone","pn"));
+        lab.gsmState("first",3);
+        assertTrue(lab.beginWake("second","anonymous","phone","pn2"));
+        assertEquals(0,remoteEnds.get());
+    }finally{lab.shutdown();}
+ }
  @Test public void rejectsUnsupportedMedia(){assertFalse(SipLab.audioSdp("m=audio 9 RTP/AVP 0"));assertFalse(SipLab.audioSdp("m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=fingerprint:sha-256 aa\r\na=ice-ufrag:x\r\nm=video 9 UDP/TLS/RTP/SAVPF 96"));}
 }

@@ -93,6 +93,7 @@ final class CellularController implements GsmControl {
         // Detach first. The remote CANCEL/BYE must never disconnect the handset call.
         String id=calls.put(c,null);CellularController ctl=session;
         if(id!=null&&ctl!=null)ctl.state(id,3);
+        // Telecom operations are main-thread confined; late remote Answer/End cannot find a detached id.
         c.answer(VideoProfile.STATE_AUDIO_ONLY);return true;
     }
     static List<Call> snapshot(){return new ArrayList<>(calls.keySet());}

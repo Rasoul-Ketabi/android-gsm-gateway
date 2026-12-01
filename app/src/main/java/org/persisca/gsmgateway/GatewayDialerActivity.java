@@ -31,6 +31,7 @@ public final class GatewayDialerActivity extends Activity {
     private void button(String text,Runnable action){Button b=new Button(this);b.setText(text);calls.addView(b);b.setOnClickListener(v->{try{action.run();}catch(Exception e){Toast.makeText(this,"Call control failed",Toast.LENGTH_SHORT).show();}});}
     private void render(){
         java.util.List<Call> list=CellularController.snapshot();String key=""+list.size();for(Call c:list)key+=":"+System.identityHashCode(c)+":"+c.getState();if(key.equals(previous))return;previous=key;calls.removeAllViews();
+        if(!list.isEmpty())button("OPEN CALL SCREEN",()->startActivity(new Intent(this,GatewayCallActivity.class)));
         for(Call c:list){TextView t=new TextView(this);int s=c.getState();t.setText(s==Call.STATE_RINGING?"Incoming cellular call":s==Call.STATE_ACTIVE?"Active cellular call":"Cellular call");calls.addView(t);
             if(s==Call.STATE_RINGING){button("ANSWER",()->CellularController.localAnswer(c));button("REJECT",()->c.reject(false,null));}else if(s!=Call.STATE_DISCONNECTED)button("HANG UP",c::disconnect);}
     }
