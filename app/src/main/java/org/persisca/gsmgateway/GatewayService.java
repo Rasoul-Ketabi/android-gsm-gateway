@@ -83,6 +83,7 @@ public final class GatewayService extends Service {
         try{
             nextLpc=new LpcServer(a,cfg.lpcPort,identity.tls,this::log);
             nextPal=new PalProbe(new InetSocketAddress(a,cfg.port),identity.tls,cfg.user,cfg.password,cfg.wifi,identity.spki,nextLpc,this::log);
+            nextPal.configurePhonebook(new PrivatePhonebook(cfg.user,new PhonebookVault(this,cfg,identity.spki)));
             nextPal.setAdvertisedHost(cfg.host);try{String tenant=new LpcIdentityStore(this,cfg,identity.spki).restore(nextLpc);if(tenant!=null){nextPal.restoreLpcTenant(tenant);log("LPC authorization restored for same account and TLS identity");}}catch(Exception e){log("LPC saved authorization unavailable; re-login once");}byte[] key=new SettingsVault(this).sipSecret();try{nextPal.configureGrantKey(key);}finally{Arrays.fill(key,(byte)0);}
             if(new SettingsVault(this).prefs.getBoolean("smsReceive",false))nextPal.configureSms(SmsStore.get(this),new SettingsVault(this).prefs.getBoolean("smsPreview",false));
             nextPal.configureMedia(()->new RtcLab(getApplicationContext(),this::log,cfg.source,cfg.rate).onLan(a,hotspot));

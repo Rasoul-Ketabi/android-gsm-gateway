@@ -29,18 +29,20 @@ public final class PalProbe extends WebSocketServer {
     private final SipLab sip;
     private final ExecutorService wakeWorker=Executors.newSingleThreadExecutor();
     private UcSmsServer uc;private SmsChat sms;private boolean smsPreview;
+    private PrivatePhonebook phonebook;
+    void configurePhonebook(PrivatePhonebook value){phonebook=value;}
     private String advertisedHost="";private volatile boolean listenerFailed;
     public boolean listenerFailed(){return listenerFailed;}
     public void configureSms(SmsChat backend,boolean preview){sms=backend;smsPreview=preview;uc=new UcSmsServer(user,password,backend,log);}
     public boolean smsConnected(){return uc!=null&&uc.connected();}
     public void smsDirectoryChanged(String peer){if(uc!=null)uc.directoryChanged(peer);}
-    public void publishSms(SmsChat.Message m,boolean push){if(uc==null)return;uc.publish(m);if(push&&lpc!=null)try{if(lpc.hasSmsPeer(user,lastTenant)&&sms.bindOwner(lastTenant)&&lpc.sendSmsNotice(user,lastTenant,m.id,m.peer,smsPreview?SmsProtocol.peerAddress(m.peer):"SIM SMS",advertisedHost.isEmpty()?getAddress().getAddress().getHostAddress():advertisedHost,getPort(),smsPreview?m.text:"New SIM SMS — open Messages"))log.accept("LPC SMS notification submitted");}catch(Exception e){log.accept("LPC SMS notification unavailable");}}
+    public void publishSms(SmsChat.Message m,boolean push){if(uc==null)return;uc.publish(m);if(push&&lpc!=null)try{if(lpc.hasSmsPeer(user,lastTenant)&&sms.bindOwner(lastTenant)&&lpc.sendSmsNotice(user,lastTenant,m.id,SmsProtocol.wirePeer(m.peer),smsPreview?SmsProtocol.peerAddress(m.peer):"SIM SMS",advertisedHost.isEmpty()?getAddress().getAddress().getHostAddress():advertisedHost,getPort(),smsPreview?m.text:"New SIM SMS — open Messages"))log.accept("LPC SMS notification submitted");}catch(Exception e){log.accept("LPC SMS notification unavailable");}}
     public void setAdvertisedHost(String host){advertisedHost=host;}
     private final Map<WebSocket,String> sessions=new ConcurrentHashMap<>();
     private final Map<WebSocket,String> challenges=new ConcurrentHashMap<>();
     private final SecureRandom rng=new SecureRandom();
     private volatile String lastTenant="";
-    private static final Set<String> KNOWN=new HashSet<>(Arrays.asList("login","getProductInfo","ping","getExtensionProperties","getExtensions","getPhonebooks","getContactList","getUserMenu","getOptions","getVoicemails","pnmanage","createAuthHeader","getAuthInfo","setExtensionProperties"));
+    private static final Set<String> KNOWN=new HashSet<>(Arrays.asList("login","getProductInfo","ping","getExtensionProperties","getExtensions","getPhonebooks","getContactList","getContact","setContact","deleteContact","getUserMenu","getOptions","getVoicemails","pnmanage","createAuthHeader","getAuthInfo","setExtensionProperties"));
     public PalProbe(InetSocketAddress bind,SSLContext tls,String user,String password,Consumer<String> log){
         this(bind,tls,user,password,"","",null,log);
     }
@@ -111,8 +113,12 @@ public final class PalProbe extends WebSocketServer {
     private boolean ownPhone(String t,String p){for(int i=1;i<=4;i++)if(phone(t,i).equals(p))return true;return false;}
     private JSONObject config()throws JSONException{
         JSONObject o=new JSONObject().put("version","3.14.5").put("product","GSM Gateway Lab (PAL compatibility profile)").put("webphone.pal.mfa","false").put("webphone.pal.ping_interval","20000").put("sip.wss.port",Integer.toString(getPort()));
+        if(phonebook!=null)o.put("webphone.phonebook.personal.editable","true");
         if(uc!=null)o.put("webphone.uc.host",(advertisedHost.isEmpty()?getAddress().getAddress().getHostAddress():advertisedHost)+":"+getPort());
-        if(lpc!=null&&!ssid.isEmpty())o.put("webphone.lpc.port",Integer.toString(lpc.port())).put("webphone.lpc.keyhash",spki).put("webphone.lpc.wifi",ssid).put("webphone.lpc.pn","false");
+        if(lpc!=null&&!ssid.isEmpty()){
+            o.put("webphone.lpc.port",Integer.toString(lpc.port())).put("webphone.lpc.keyhash",spki).put("webphone.lpc.wifi",ssid).put("webphone.lpc.pn","false");
+            log.accept("PAL LPC configuration returned; Wi-Fi count="+ssid.split(",").length);
+        }
         return o;
     }
     private Object extensions(JSONObject p,String tenant)throws Exception{
@@ -170,7 +176,24 @@ public final class PalProbe extends WebSocketServer {
                 case "ping":result=true;break;
                 case "createAuthHeader":String target=p.optString("username");if(!ownPhone(tenant,target))throw new SecurityException();result=sip.issue(target);log.accept("SIP access grant issued");break;
                 case "getExtensionProperties":result=extensions(p,tenant);break;
-                case "getExtensions":case "getPhonebooks":case "getContactList":case "getVoicemails":result=new JSONArray();break;
+                case "getExtensions":case "getVoicemails":result=new JSONArray();break;
+                case "getPhonebooks":result=phonebook==null?new JSONArray():phonebook.books(tenant);break;
+                case "getContactList":result=phonebook==null?new JSONArray():phonebook.list(tenant,p);break;
+                case "getContact":if(phonebook==null)throw new UnsupportedOperationException();result=phonebook.get(tenant,p);break;
+                case "setContact":{
+                    if(phonebook==null)throw new UnsupportedOperationException();
+                    JSONObject saved=phonebook.set(tenant,p);result=saved;log.accept("PAL private contact saved");
+                    if(sms!=null)try{
+                        if(sms.bindOwner(tenant)){
+                            JSONObject info=saved.getJSONObject("info");
+                            for(String field:Arrays.asList("$tel_mobile","$tel_home","$tel_work")){
+                                String number=SmsProtocol.address(info.optString(field,""));
+                                if(number.matches("\\+?[0-9]{7,15}"))smsDirectoryChanged(sms.addRecipient(number));
+                            }
+                        }
+                    }catch(Exception e){log.accept("Phonebook SMS directory sync unavailable");}
+                    break;}
+                case "deleteContact":if(phonebook==null)throw new UnsupportedOperationException();result=phonebook.delete(tenant,p);break;
                 case "pnmanage":result=push(p,tenant);break;
                 default:throw new UnsupportedOperationException();
             }

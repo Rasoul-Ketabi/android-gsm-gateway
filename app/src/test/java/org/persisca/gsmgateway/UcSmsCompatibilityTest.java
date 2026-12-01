@@ -43,10 +43,13 @@ public class UcSmsCompatibilityTest {
         rpc(u,auth,1,"GetProperties",new JSONObject());assertEquals(3,auth.result(1).getJSONObject("buddylist").getJSONArray("user").length());
         rpc(u,auth,2,"GetAllUsers",new JSONObject());assertEquals(3,auth.result(2).getJSONArray("user").length());
         rpc(u,auth,3,"SubscribeStatus",new JSONObject());rpc(u,auth,4,"GetUnreadText",new JSONObject());
-        JSONArray a=auth.result(4).getJSONArray("message");assertNotEquals(a.getJSONObject(0).getJSONObject("sender").getString("user_id"),a.getJSONObject(1).getJSONObject("sender").getString("user_id"));
+        JSONArray a=auth.result(4).getJSONArray("message");assertEquals("09123456789",a.getJSONObject(0).getJSONObject("sender").getString("user_id"));assertNotEquals(a.getJSONObject(0).getJSONObject("sender").getString("user_id"),a.getJSONObject(1).getJSONObject("sender").getString("user_id"));
         rpc(u,auth,5,"SearchTexts",new JSONObject().put("user_id",SmsProtocol.thread("09123456789")));assertEquals(SmsProtocol.thread("09123456789"),auth.result(5).getJSONObject("senders").getJSONObject("sms").getString("user_id"));
-        JSONObject target=new JSONObject().put("tenant","test").put("user_id",SmsProtocol.thread("09123456789"));
+        JSONObject target=new JSONObject().put("tenant","test").put("user_id","09123456789");
         rpc(u,auth,6,"SendText",new JSONObject().put("target",new JSONArray().put(target)).put("ctype",1).put("text","سلام"));
+        assertEquals("09123456789",auth.result(6).getJSONArray("topic_ids").getJSONObject(0).getString("topic_id"));
+        rpc(u,auth,7,"SearchTexts",new JSONObject().put("user_id","09123456789"));
+        assertEquals("09123456789",auth.result(7).getJSONObject("senders").getJSONObject("sms").getString("user_id"));
         assertEquals(SmsProtocol.thread("09123456789"),db.sentPeer);assertEquals("سلام",db.sentText);assertEquals(3,auth.result(6).getInt("action_id"));
         Peer replay=new Peer();u.open(replay.socket,url+"&password="+md5("1001:"+nonce+":"+md5("password-1234")));assertTrue(replay.closed);u.shutdown();
     }
