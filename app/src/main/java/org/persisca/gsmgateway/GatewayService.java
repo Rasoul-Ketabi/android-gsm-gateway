@@ -22,7 +22,7 @@ public final class GatewayService extends Service {
     private volatile boolean ending,busy;
     private GatewayConfig cfg;private PalProbe.Identity identity;
     private volatile ContactAutoSync contactsSync;
-    private volatile PalProbe pal;private LpcServer lpc;private JmDNS mdns;private WifiManager.MulticastLock multicast;private PowerManager.WakeLock wake;
+    private LocalAvatars avatars;private volatile PalProbe pal;private LpcServer lpc;private JmDNS mdns;private WifiManager.MulticastLock multicast;private PowerManager.WakeLock wake;
     private InetAddress bound;private android.net.Network boundWifi;private boolean boundHotspot;private long boundAt;private boolean reachabilityReported;private CellularController cellular;
     private final Runnable tick=new Runnable(){public void run(){if(ending)return;if(!busy){busy=true;io.execute(()->{try{reconcile();}catch(Exception e){log("Network/listener error: "+e.getClass().getSimpleName());state("Waiting for LAN / retrying");}finally{busy=false;}});}main.postDelayed(this,4000);}};
     @Override public IBinder onBind(Intent i){return null;}
@@ -91,11 +91,16 @@ public final class GatewayService extends Service {
         try{
             nextLpc=new LpcServer(a,cfg.lpcPort,identity.tls,this::log);
             nextPal=new PalProbe(new InetSocketAddress(a,cfg.port),identity.tls,cfg.user,cfg.password,cfg.wifi,identity.spki,nextLpc,this::log);
-            nextPal.configurePhonebook(PhonebookVault.book(this,cfg,identity.spki));
+            PrivatePhonebook book=PhonebookVault.book(this,cfg,identity.spki);
+            nextPal.configurePhonebook(book);
             PhonebookVault bookScope=new PhonebookVault(this,cfg,identity.spki);
             nextPal.observePhonebookTenant(t->{try{bookScope.rememberTenant(t);}catch(Exception e){log("Phonebook tenant save unavailable");}});
             nextPal.setAdvertisedHost(cfg.host);try{String tenant=new LpcIdentityStore(this,cfg,identity.spki).restore(nextLpc);if(tenant!=null){nextPal.restoreLpcTenant(tenant);if(bookScope.lastTenant()==null)bookScope.rememberTenant(tenant);log("LPC authorization restored for same account and TLS identity");}}catch(Exception e){log("LPC saved authorization unavailable; re-login once");}byte[] key=new SettingsVault(this).sipSecret();try{nextPal.configureGrantKey(key);}finally{Arrays.fill(key,(byte)0);}
-            if(new SettingsVault(this).prefs.getBoolean("smsReceive",false))nextPal.configureSms(SmsStore.get(this),new SettingsVault(this).prefs.getBoolean("smsPreview",false));
+            if(new SettingsVault(this).prefs.getBoolean("smsReceive",false)){
+                nextPal.configureSms(SmsStore.get(this),new SettingsVault(this).prefs.getBoolean("smsPreview",false));
+                try{avatars=new LocalAvatars(a,cfg.host,identity.tls,book,this::log);nextPal.configureAvatars(avatars);log("Local avatar HTTPS listener ready");}
+                catch(Exception e){log("Local avatar HTTPS unavailable; continuing without avatars");}
+            }
             nextPal.configureMedia(()->new RtcLab(getApplicationContext(),this::log,cfg.source,cfg.rate).onLan(a,hotspot));
             if(cfg.cellular)nextPal.configureGsm(cellular,()->new RtcLab(getApplicationContext(),this::log,cfg.source,cfg.rate,true,cfg.backend!=0,cfg.backend==2).onLan(a,hotspot));
             log("LAN media mode="+(hotspot?"SoftAP interface":"standard")+"; configured Wi-Fi count="+cfg.wifi.split(",").length);
@@ -137,6 +142,7 @@ public final class GatewayService extends Service {
         PalProbe old=pal;LpcServer lp=lpc;pal=null;lpc=null;bound=null;boundWifi=null;boundHotspot=false;address="";registered=false;smsConnected=false;lpcConnected=false;
         if(old!=null){try{old.shutdownMedia();}catch(Exception ignored){}try{old.stop(1000);}catch(Exception ignored){}}
         if(lp!=null)lp.close();
+        if(avatars!=null){avatars.close();avatars=null;}
         releaseMdns();
     }
     private void stopRequested(){

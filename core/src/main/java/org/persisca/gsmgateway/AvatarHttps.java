@@ -27,7 +27,7 @@ final class AvatarHttps implements AutoCloseable{
         catch(Exception e){try{s.close();}catch(Exception ignored){}throw new IOException("Avatar listener unavailable",e);}
         server=s;base="https://"+h+":"+server.getLocalPort()+"/avatar/";
     }
-    String url(String tenant,String peer,AvatarTickets.Image image){return closed?"":base+tickets.issue(tenant,peer,image);}
+    synchronized String url(String tenant,String peer,AvatarTickets.Image image){return closed?"":base+tickets.issue(tenant,peer,image);}
     void revoke(String tenant){tickets.revoke(tenant);}
     void start(){
         Thread accept=new Thread(()->{
@@ -66,5 +66,5 @@ final class AvatarHttps implements AutoCloseable{
         String line=headers.substring(0,i);if(!line.matches("GET /avatar/[A-Za-z0-9_-]{32} HTTP/1\\.[01]"))return null;
         return line.substring(12,44);
     }
-    @Override public void close(){closed=true;tickets.clear();try{server.close();}catch(IOException ignored){}for(Socket s:clients)drop(s);workers.shutdownNow();}
+    @Override public synchronized void close(){closed=true;tickets.clear();try{server.close();}catch(IOException ignored){}for(Socket s:clients)drop(s);workers.shutdownNow();}
 }

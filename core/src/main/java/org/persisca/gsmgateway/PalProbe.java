@@ -30,6 +30,7 @@ public final class PalProbe extends WebSocketServer {
     private final ExecutorService wakeWorker=Executors.newSingleThreadExecutor();
     private UcSmsServer uc;private SmsChat sms;private boolean smsPreview;
     private PrivatePhonebook phonebook;
+    void configureAvatars(AvatarProvider provider){if(uc!=null)uc.configureAvatars(provider);}
     void configurePhonebook(PrivatePhonebook value){phonebook=value;if(uc!=null)uc.configurePhonebook(value);}
     private String advertisedHost="";private volatile boolean listenerFailed,palReached;
     boolean palReached(){return palReached;}
