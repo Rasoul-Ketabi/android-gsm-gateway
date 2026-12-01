@@ -18,14 +18,15 @@ final class LpcIdentityStore implements LpcServer.RegistrationStore {
         var e=vault.prefs.edit();vault.put(e,"lpcRegistration",obj.toString());if(!e.commit())throw new java.io.IOException("LPC registration save failed");
     }
     @Override public synchronized void clear()throws Exception{if(!vault.prefs.edit().remove("lpcRegistration").commit())throw new java.io.IOException("LPC clear failed");}
+    synchronized String savedTenant()throws Exception{return restore(null);}
     synchronized String restore(LpcServer lpc)throws Exception{
-        lpc.restoreAuthorization(this,null,null,null,null);
+        if(lpc!=null)lpc.restoreAuthorization(this,null,null,null,null);
         String raw=vault.get("lpcRegistration","");if(raw.isEmpty())return null;
         JSONObject j=new JSONObject(raw);if(!scope.equals(j.optString("scope")))return null;
         String p=j.optString("phone"),token=j.optString("token"),voip=j.optString("voip"),appid=j.optString("appid");
         String suffix="_"+user+"_phone";int i=p.lastIndexOf(suffix);
         if(i<0||!p.substring(i+suffix.length()).matches("[1-4]_webphone")||token.isEmpty()||token.length()>512||voip.isEmpty()||voip.length()>512||appid.isEmpty()||appid.length()>128)return null;
         String tenant=p.substring(0,i);if(!tenant.matches("[A-Za-z0-9._-]{0,64}"))return null;
-        lpc.restoreAuthorization(this,p,token,voip,appid);return tenant;
+        if(lpc!=null)lpc.restoreAuthorization(this,p,token,voip,appid);return tenant;
     }
 }

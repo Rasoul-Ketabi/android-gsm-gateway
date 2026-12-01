@@ -30,14 +30,18 @@ final class SettingsVault {
         String stored=get("sipSecret","");if(!stored.isEmpty())return Base64.decode(stored,Base64.NO_WRAP);
         byte[] key=new byte[32];new java.security.SecureRandom().nextBytes(key);SharedPreferences.Editor e=prefs.edit();put(e,"sipSecret",Base64.encodeToString(key,Base64.NO_WRAP));if(!e.commit())throw new java.io.IOException("Grant key storage failed");return key;
     }
-    void put(SharedPreferences.Editor editor,String name,String value)throws Exception{
+    void put(SharedPreferences.Editor editor,String name,String value)throws Exception{editor.putString(name,seal(name,value));}
+    String seal(String name,String value)throws Exception{
         Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.ENCRYPT_MODE,key());
         cipher.updateAAD(name.getBytes(StandardCharsets.UTF_8));
         byte[] ciphertext=cipher.doFinal(value.getBytes(StandardCharsets.UTF_8));
-        editor.putString(name,Base64.encodeToString(cipher.getIV(),Base64.NO_WRAP)+":"+Base64.encodeToString(ciphertext,Base64.NO_WRAP));
+        return Base64.encodeToString(cipher.getIV(),Base64.NO_WRAP)+":"+Base64.encodeToString(ciphertext,Base64.NO_WRAP);
     }
     String get(String name,String fallback)throws Exception{
         String raw=prefs.getString(name,null);if(raw==null)return fallback;
+        return open(name,raw);
+    }
+    String open(String name,String raw)throws Exception{
         String[] parts=raw.split(":",-1);if(parts.length!=2)throw new IllegalStateException("Invalid vault data");
         Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.DECRYPT_MODE,key(),new GCMParameterSpec(128,Base64.decode(parts[0],Base64.NO_WRAP)));
         cipher.updateAAD(name.getBytes(StandardCharsets.UTF_8));
