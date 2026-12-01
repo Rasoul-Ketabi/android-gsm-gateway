@@ -27,7 +27,7 @@ final class ContactTransfer {
         if(raw.startsWith("\uFEFF"))raw=raw.substring(1);
         List<String> lines=new ArrayList<>();StringBuilder line=null;
         for(String s:raw.split("\\r\\n|\\n|\\r",-1)){
-            if(line!=null&&line.toString().toUpperCase(Locale.ROOT).contains("ENCODING=QUOTED-PRINTABLE")&&line.length()>0&&line.charAt(line.length()-1)=='='){
+            if(line!=null&&line.substring(0,Math.min(256,line.length())).toUpperCase(Locale.ROOT).contains("ENCODING=QUOTED-PRINTABLE")&&line.length()>0&&line.charAt(line.length()-1)=='='){
                 line.setLength(line.length()-1);line.append(s.startsWith(" ")||s.startsWith("\t")?s.substring(1):s);
             }else if(line!=null&&(s.startsWith(" ")||s.startsWith("\t")))line.append(s.substring(1));
             else{if(line!=null)lines.add(line.toString());line=new StringBuilder(s);}

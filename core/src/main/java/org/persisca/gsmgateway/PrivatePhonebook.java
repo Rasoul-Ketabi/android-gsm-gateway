@@ -10,16 +10,16 @@ final class PrivatePhonebook {
     private final Storage storage;
     PrivatePhonebook(String user,Storage storage){this.user=user;this.storage=storage;}
     static final int MAX_CONTACTS=10000,MAX_BYTES=16_000_000;
-    private String cachedTenant;private JSONArray cached;
+    private String cachedTenant;private JSONArray cached;private Map<String,String> cachedNames;
     private JSONArray load(String tenant)throws Exception{
-        if(cached==null||!tenant.equals(cachedTenant)){cached=new JSONArray(storage.load(tenant));cachedTenant=tenant;}
+        if(cached==null||!tenant.equals(cachedTenant)){cached=new JSONArray(storage.load(tenant));cachedTenant=tenant;cachedNames=null;}
         return cached;
     }
     private JSONArray copy(String tenant)throws Exception{return new JSONArray(load(tenant).toString());}
     private void save(String tenant,JSONArray a)throws Exception{
         if(a.length()>MAX_CONTACTS)throw new IllegalStateException("Phonebook full");
         String data=a.toString();if(data.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>MAX_BYTES)throw new IllegalStateException("Phonebook full");
-        storage.save(tenant,data);cached=a;cachedTenant=tenant;
+        storage.save(tenant,data);cached=a;cachedTenant=tenant;cachedNames=null;
     }
     static boolean phoneField(String k){return Arrays.asList(PHONE_FIELDS).contains(k)||k.matches("\\$tel_extra_[0-9]{1,3}");}
     static List<String> numbers(JSONObject info){
@@ -43,11 +43,12 @@ final class PrivatePhonebook {
         return n.matches("\\+?[0-9]{7,15}")&&n.equals(s);
     }
     synchronized Map<String,String> names(String tenant)throws Exception{
-        Map<String,String> out=new LinkedHashMap<>();JSONArray a=load(tenant);
+        JSONArray a=load(tenant);if(cachedNames!=null)return cachedNames;
+        Map<String,String> out=new LinkedHashMap<>();
         for(int i=0;i<a.length();i++){
             JSONObject o=a.getJSONObject(i),info=o.getJSONObject("info");String name=o.getString("display_name");
             for(String n:numbers(info))out.putIfAbsent(n,name);
-        }return out;
+        }cachedNames=Collections.unmodifiableMap(out);return cachedNames;
     }
     synchronized JSONArray list(String tenant,JSONObject p)throws Exception{
         JSONArray a=load(tenant),out=new JSONArray();String search=text(p.optString("search_text",""),100).toLowerCase(Locale.ROOT),book=text(p.optString("phonebook",""),100);
@@ -84,12 +85,12 @@ final class PrivatePhonebook {
     }
     static final class ImportResult{int added,merged,skipped,updated;boolean changed(){return added+merged+updated>0;}}
     synchronized ImportResult importContacts(String tenant,List<ContactTransfer.Contact> contacts,boolean merge)throws Exception{
-        JSONArray a=copy(tenant);Map<String,JSONObject> byNumber=new HashMap<>(),bySource=new HashMap<>();
-        for(int i=0;i<a.length();i++){JSONObject o=a.getJSONObject(i);for(String n:numbers(o.getJSONObject("info")))byNumber.putIfAbsent(n,o);String k=o.optString("source_key");if(!k.isEmpty())bySource.put(k,o);}
+        JSONArray a=copy(tenant);Map<String,Set<JSONObject>> byNumber=new HashMap<>();Map<String,JSONObject> bySource=new HashMap<>();
+        for(int i=0;i<a.length();i++){JSONObject o=a.getJSONObject(i);for(String n:numbers(o.getJSONObject("info")))byNumber.computeIfAbsent(n,k->new LinkedHashSet<>()).add(o);String k=o.optString("source_key");if(!k.isEmpty())bySource.put(k,o);}
         ImportResult result=new ImportResult();
         for(ContactTransfer.Contact c:contacts){
             if(c.numbers.isEmpty()){result.skipped++;continue;}
-            LinkedHashSet<JSONObject> matches=new LinkedHashSet<>();for(String n:c.numbers)if(byNumber.containsKey(n))matches.add(byNumber.get(n));
+            LinkedHashSet<JSONObject> matches=new LinkedHashSet<>();for(String n:c.numbers)if(byNumber.containsKey(n))matches.addAll(byNumber.get(n));
             JSONObject own=c.source.isEmpty()?null:bySource.get(c.source);
             if(own!=null)matches.add(own);
             if(matches.size()>1){result.skipped++;continue;} // ambiguous ownership: never merge two existing people
@@ -98,17 +99,31 @@ final class PrivatePhonebook {
                 JSONObject info=new JSONObject();addNumbers(info,c.numbers);
                 JSONObject o=obj("aid",UUID.randomUUID().toString(),"phonebook","Personal","display_name",c.name,"user",user,"shared",false,"info",info);
                 if(!c.source.isEmpty()){o.put("source_key",c.source);bySource.put(c.source,o);}
-                a.put(o);for(String n:c.numbers)byNumber.put(n,o);result.added++;continue;
+                a.put(o);for(String n:c.numbers)byNumber.computeIfAbsent(n,k->new LinkedHashSet<>()).add(o);result.added++;continue;
             }
             if(!merge){result.skipped++;continue;}
             JSONObject o=matches.iterator().next(),info=o.getJSONObject("info");int before=numbers(info).size();
             addNumbers(info,c.numbers);
             boolean more=numbers(info).size()>before,renamed=own==o&&!c.name.equals(o.getString("display_name"));
             if(renamed)o.put("display_name",c.name);
-            for(String n:numbers(info))byNumber.putIfAbsent(n,o);
+            for(String n:numbers(info))byNumber.computeIfAbsent(n,k->new LinkedHashSet<>()).add(o);
             if(more)result.merged++;else if(renamed)result.updated++;else result.skipped++;
         }
         if(result.changed())save(tenant,a);return result;
+    }
+    synchronized void editLocal(String tenant,String id,String name,List<String> raw)throws Exception{
+        ContactTransfer.Contact contact=new ContactTransfer.Contact(name,raw,"");
+        if(contact.numbers.isEmpty())throw new IllegalArgumentException("Phone number required");
+        JSONArray a=copy(tenant);JSONObject old=id.isEmpty()?null:find(a,id);
+        if(!id.isEmpty()&&old==null)throw new IllegalArgumentException("Unknown contact");
+        Set<String> incoming=new HashSet<>(contact.numbers);
+        for(int i=0;i<a.length();i++){JSONObject o=a.getJSONObject(i);if(o==old)continue;for(String n:numbers(o.getJSONObject("info")))if(incoming.contains(n))throw new IllegalArgumentException("Number belongs to another contact");}
+        JSONObject info=new JSONObject();
+        if(old!=null){JSONObject prior=old.getJSONObject("info");for(Iterator<String> it=prior.keys();it.hasNext();){String k=it.next();if(!phoneField(k))info.put(k,prior.getString(k));}}
+        addNumbers(info,contact.numbers);
+        if(old==null){a.put(obj("aid",UUID.randomUUID().toString(),"phonebook","Personal","display_name",contact.name,"user",user,"shared",false,"info",info));}
+        else{old.put("display_name",contact.name).put("info",info);old.remove("source_key");}
+        save(tenant,a);
     }
     private static void addNumbers(JSONObject info,List<String> values)throws JSONException{
         Set<String> seen=new HashSet<>(numbers(info));

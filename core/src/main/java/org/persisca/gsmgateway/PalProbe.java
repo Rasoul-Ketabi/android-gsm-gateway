@@ -43,6 +43,9 @@ public final class PalProbe extends WebSocketServer {
     private final Map<WebSocket,String> challenges=new ConcurrentHashMap<>();
     private final SecureRandom rng=new SecureRandom();
     private volatile String lastTenant="";
+    private Consumer<String> phonebookTenantObserver=t->{};
+    void observePhonebookTenant(Consumer<String> observer){phonebookTenantObserver=observer;}
+    void refreshPhonebookNames(){if(uc!=null)uc.refreshNames();}
     private static final Set<String> KNOWN=new HashSet<>(Arrays.asList("login","getProductInfo","ping","getExtensionProperties","getExtensions","getPhonebooks","getContactList","getContact","setContact","deleteContact","getUserMenu","getOptions","getVoicemails","pnmanage","createAuthHeader","getAuthInfo","setExtensionProperties"));
     public PalProbe(InetSocketAddress bind,SSLContext tls,String user,String password,Consumer<String> log){
         this(bind,tls,user,password,"","",null,log);
@@ -78,7 +81,7 @@ public final class PalProbe extends WebSocketServer {
         StringBuilder b=new StringBuilder();for(byte v:MessageDigest.getInstance("MD5").digest(data))b.append(String.format(Locale.ROOT,"%02x",v&255));return b.toString();
     }
     private void active(WebSocket c,String tenant)throws JSONException{
-        sessions.put(c,tenant);lastTenant=tenant;log.accept("PAL local account authenticated");
+        sessions.put(c,tenant);lastTenant=tenant;phonebookTenantObserver.accept(tenant);log.accept("PAL local account authenticated");
         c.send(new JSONObject().put("jsonrpc","2.0").put("method","notify_serverstatus").put("params",new JSONObject().put("status","active")).toString());
     }
     @Override public void onStart(){log.accept("WSS listener ready");}
@@ -196,10 +199,7 @@ public final class PalProbe extends WebSocketServer {
                     if(sms!=null)try{
                         if(sms.bindOwner(tenant)){
                             JSONObject info=saved.getJSONObject("info");
-                            for(String field:Arrays.asList("$tel_mobile","$tel_home","$tel_work")){
-                                String number=SmsProtocol.address(info.optString(field,""));
-                                if(number.matches("\\+?[0-9]{7,15}"))smsDirectoryChanged(sms.addRecipient(number));
-                            }
+                            for(String number:PrivatePhonebook.numbers(info))smsDirectoryChanged(sms.addRecipient(number));
                         }
                     }catch(Exception e){log.accept("Phonebook SMS directory sync unavailable");}
                     if(uc!=null)uc.refreshNames();

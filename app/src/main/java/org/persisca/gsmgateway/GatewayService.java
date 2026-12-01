@@ -21,6 +21,7 @@ public final class GatewayService extends Service {
     private final ExecutorService io=Executors.newSingleThreadExecutor();
     private volatile boolean ending,busy;
     private GatewayConfig cfg;private PalProbe.Identity identity;
+    private ContactAutoSync contactsSync;
     private volatile PalProbe pal;private LpcServer lpc;private JmDNS mdns;private WifiManager.MulticastLock multicast;private PowerManager.WakeLock wake;
     private InetAddress bound;private android.net.Network boundWifi;private boolean boundHotspot;private long boundAt;private boolean reachabilityReported;private CellularController cellular;
     private final Runnable tick=new Runnable(){public void run(){if(ending)return;if(!busy){busy=true;io.execute(()->{try{reconcile();}catch(Exception e){log("Network/listener error: "+e.getClass().getSimpleName());state("Waiting for LAN / retrying");}finally{busy=false;}});}main.postDelayed(this,4000);}};
@@ -46,6 +47,7 @@ public final class GatewayService extends Service {
                 }finally{Arrays.fill(pw,'\0');}
                 if(!cfg.host.isEmpty()&&!identity.matchesHost(cfg.host))throw new IllegalArgumentException("TLS certificate does not match hostname");
                 endpoint=cfg.host.isEmpty()?cfg.ip:cfg.host;
+                contactsSync=new ContactAutoSync(this,cfg,identity.spki);
                 wake=getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"gsmgateway:running");wake.setReferenceCounted(false);wake.acquire();
                 log("Gateway foreground service started; audio backend="+cfg.backend+" automatic LAN="+cfg.automatic);
                 if(!ending)try{reconcile();}catch(Exception e){log("Initial LAN unavailable: "+e.getClass().getSimpleName());state("Waiting for LAN / retrying");}
@@ -87,8 +89,10 @@ public final class GatewayService extends Service {
         try{
             nextLpc=new LpcServer(a,cfg.lpcPort,identity.tls,this::log);
             nextPal=new PalProbe(new InetSocketAddress(a,cfg.port),identity.tls,cfg.user,cfg.password,cfg.wifi,identity.spki,nextLpc,this::log);
-            nextPal.configurePhonebook(new PrivatePhonebook(cfg.user,new PhonebookVault(this,cfg,identity.spki)));
-            nextPal.setAdvertisedHost(cfg.host);try{String tenant=new LpcIdentityStore(this,cfg,identity.spki).restore(nextLpc);if(tenant!=null){nextPal.restoreLpcTenant(tenant);log("LPC authorization restored for same account and TLS identity");}}catch(Exception e){log("LPC saved authorization unavailable; re-login once");}byte[] key=new SettingsVault(this).sipSecret();try{nextPal.configureGrantKey(key);}finally{Arrays.fill(key,(byte)0);}
+            nextPal.configurePhonebook(PhonebookVault.book(this,cfg,identity.spki));
+            PhonebookVault bookScope=new PhonebookVault(this,cfg,identity.spki);
+            nextPal.observePhonebookTenant(t->{try{bookScope.rememberTenant(t);}catch(Exception e){log("Phonebook tenant save unavailable");}});
+            nextPal.setAdvertisedHost(cfg.host);try{String tenant=new LpcIdentityStore(this,cfg,identity.spki).restore(nextLpc);if(tenant!=null){nextPal.restoreLpcTenant(tenant);if(bookScope.lastTenant()==null)bookScope.rememberTenant(tenant);log("LPC authorization restored for same account and TLS identity");}}catch(Exception e){log("LPC saved authorization unavailable; re-login once");}byte[] key=new SettingsVault(this).sipSecret();try{nextPal.configureGrantKey(key);}finally{Arrays.fill(key,(byte)0);}
             if(new SettingsVault(this).prefs.getBoolean("smsReceive",false))nextPal.configureSms(SmsStore.get(this),new SettingsVault(this).prefs.getBoolean("smsPreview",false));
             nextPal.configureMedia(()->new RtcLab(getApplicationContext(),this::log,cfg.source,cfg.rate).onLan(a,hotspot));
             if(cfg.cellular)nextPal.configureGsm(cellular,()->new RtcLab(getApplicationContext(),this::log,cfg.source,cfg.rate,true,cfg.backend!=0,cfg.backend==2).onLan(a,hotspot));
@@ -134,10 +138,11 @@ public final class GatewayService extends Service {
         releaseMdns();
     }
     private void stopRequested(){
-        if(ending)return;ending=true;stopping=true;status="Stopping";main.removeCallbacks(tick);
+        if(ending)return;ending=true;stopping=true;status="Stopping";main.removeCallbacks(tick);if(contactsSync!=null)contactsSync.close();
         io.execute(()->{releaseListeners();if(wake!=null&&wake.isHeld())wake.release();main.post(()->{running=false;stopping=false;status="Stopped";endpoint="";stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();});});
     }
-    @Override public void onDestroy(){main.removeCallbacks(tick);if(!ending){ending=true;stopping=true;io.execute(()->{releaseListeners();if(wake!=null&&wake.isHeld())wake.release();running=false;stopping=false;status="Stopped";endpoint="";});}if(current==this)current=null;io.shutdown();super.onDestroy();}
+    @Override public void onDestroy(){main.removeCallbacks(tick);if(contactsSync!=null)contactsSync.close();if(!ending){ending=true;stopping=true;io.execute(()->{releaseListeners();if(wake!=null&&wake.isHeld())wake.release();running=false;stopping=false;status="Stopped";endpoint="";});}if(current==this)current=null;io.shutdown();super.onDestroy();}
+    static void phonebookChanged(){GatewayService s=current;if(s==null||s.ending)return;try{s.io.execute(()->{PalProbe p=s.pal;if(p!=null&&!s.ending)p.refreshPhonebookNames();});}catch(RejectedExecutionException ignored){}}
     static void smsDirectoryChanged(String peer){GatewayService s=current;if(s==null||s.ending)return;try{s.io.execute(()->{PalProbe p=s.pal;if(p!=null)p.smsDirectoryChanged(peer);});}catch(java.util.concurrent.RejectedExecutionException ignored){}}
     static void publishSms(SmsChat.Message m,boolean push){GatewayService s=current;if(s==null||s.ending)return;try{s.io.execute(()->{PalProbe p=s.pal;if(p!=null&&!s.ending)try{p.publishSms(m,push);}catch(Exception e){s.log("SMS live publication failed");}});}catch(java.util.concurrent.RejectedExecutionException ignored){}}
     static void audioAction(int action){GatewayService s=current;if(s==null||s.ending)return;s.io.execute(()->{PalProbe p=s.pal;if(p==null)return;try{boolean ok=action==0?p.answerAudio():action==1?p.dialAudio():p.hangupAudio();if(!ok)s.log("No eligible lab call");}catch(Exception e){s.log("Lab call action failed");}});}
