@@ -12,10 +12,10 @@ public final class GatewayDialerActivity extends Activity {
     private String previous="";
     private final Runnable tick=new Runnable(){public void run(){render();main.postDelayed(this,500);}};
     @Override public void onCreate(Bundle b){
-        super.onCreate(b);setShowWhenLocked(true);setTurnScreenOn(true);
+        super.onCreate(b);
         LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(24,36,24,24);
         ScrollView scroll=new ScrollView(this);scroll.addView(root);setContentView(scroll);
-        TextView title=new TextView(this);title.setText("Android cellular dialer — test");title.setTextSize(22);root.addView(title);
+        TextView title=new TextView(this);title.setText("Phone");title.setTextSize(22);root.addView(title);
         number=new EditText(this);number.setInputType(android.text.InputType.TYPE_CLASS_PHONE);root.addView(number);readIntent(getIntent());
         Button dial=new Button(this);dial.setText("DIAL ON HANDSET");root.addView(dial);dial.setOnClickListener(v->{
             try{String n=number.getText().toString().trim();if(n.isEmpty())return;
@@ -32,6 +32,6 @@ public final class GatewayDialerActivity extends Activity {
     private void render(){
         java.util.List<Call> list=CellularController.snapshot();String key=""+list.size();for(Call c:list)key+=":"+System.identityHashCode(c)+":"+c.getState();if(key.equals(previous))return;previous=key;calls.removeAllViews();
         for(Call c:list){TextView t=new TextView(this);int s=c.getState();t.setText(s==Call.STATE_RINGING?"Incoming cellular call":s==Call.STATE_ACTIVE?"Active cellular call":"Cellular call");calls.addView(t);
-            if(s==Call.STATE_RINGING){button("ANSWER",()->c.answer(VideoProfile.STATE_AUDIO_ONLY));button("REJECT",()->c.reject(false,null));}else if(s!=Call.STATE_DISCONNECTED)button("HANG UP",c::disconnect);}
+            if(s==Call.STATE_RINGING){button("ANSWER",()->CellularController.localAnswer(c));button("REJECT",()->c.reject(false,null));}else if(s!=Call.STATE_DISCONNECTED)button("HANG UP",c::disconnect);}
     }
 }

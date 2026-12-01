@@ -86,5 +86,14 @@ final class CellularController implements GsmControl {
         else if(s==Call.STATE_DISCONNECTED||s==Call.STATE_DISCONNECTING)ctl.state(id,3);
     }
     static void removed(Call c){String id=calls.remove(c);Call.Callback cb=callbacks.remove(c);if(cb!=null)c.unregisterCallback(cb);CellularController ctl=session;if(id!=null&&ctl!=null)ctl.state(id,3);}
+    static boolean bridged(Call c){return calls.get(c)!=null;}
+    static boolean owns(Call c){return calls.containsKey(c);}
+    static boolean localAnswer(Call c){
+        if(!owns(c)||c.getState()!=Call.STATE_RINGING)return false;
+        // Detach first. The remote CANCEL/BYE must never disconnect the handset call.
+        String id=calls.put(c,null);CellularController ctl=session;
+        if(id!=null&&ctl!=null)ctl.state(id,3);
+        c.answer(VideoProfile.STATE_AUDIO_ONLY);return true;
+    }
     static List<Call> snapshot(){return new ArrayList<>(calls.keySet());}
 }
