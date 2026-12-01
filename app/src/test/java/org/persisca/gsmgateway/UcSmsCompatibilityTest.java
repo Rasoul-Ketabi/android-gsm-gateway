@@ -65,6 +65,29 @@ public class UcSmsCompatibilityTest {
         assertEquals("sms-num-09123456789",auth.result(8).getJSONObject("senders").getJSONObject("sms").getString("user_id"));
         Peer replay=new Peer();u.open(replay.socket,url+"&password="+md5("1001:"+nonce+":"+md5("password-1234")));assertTrue(replay.closed);u.shutdown();
     }
+    @Test public void avatarStatusAuthenticatedAndDistinct()throws Exception{
+        Fake db=new Fake();List<String> issued=new ArrayList<>(),revoked=new ArrayList<>();
+        UcSmsServer u=new UcSmsServer("1001","password-1234".getBytes(StandardCharsets.UTF_8),db,s->{});
+        u.configureAvatars(new AvatarProvider(){
+            public String url(String tenant,String peer,String name,boolean self){assertEquals("test",tenant);issued.add(peer);return "https://gateway.local:12345/avatar/"+(self?"own":peer);}
+            public void revoke(String tenant){revoked.add(tenant);}
+        });
+        Peer challenge=new Peer(),auth=new Peer();String url="/uc/wssep?tenant=test&user=1001";
+        u.open(challenge.socket,url);assertTrue(issued.isEmpty());String nonce=challenge.last().getJSONObject("params").getString("nonce");u.close(challenge.socket);
+        u.open(auth.socket,url+"&password="+md5("1001:"+nonce+":"+md5("password-1234")));
+        rpc(u,auth,1,"GetProperties",new JSONObject());
+        assertTrue(auth.result(1).getJSONObject("profile").getString("profile_image_url").endsWith("/own"));
+        rpc(u,auth,2,"SubscribeStatus",new JSONObject());
+        Map<String,String> images=new HashMap<>();
+        for(JSONObject msg:auth.wire)if("StatusNotified".equals(msg.optString("method"))){
+            JSONObject x=msg.getJSONObject("params").getJSONArray("users").getJSONObject(0);
+            images.put(x.getJSONObject("sender").getString("user_id"),new JSONObject(x.getJSONObject("client_param").getString("ucclient_customized_status")).getString("myProfileImageUrl"));
+        }
+        assertEquals(4,images.size());assertTrue(images.get("1001").endsWith("/own"));
+        assertNotEquals(images.get("+989123456789"),images.get("+989351234567"));
+        rpc(u,auth,3,"GetUnreadText",new JSONObject());assertEquals(2,auth.result(3).getJSONArray("message").length());
+        u.close(auth.socket);assertEquals(Collections.singletonList("test"),revoked);u.shutdown();
+    }
     @Test public void sendBeforeSubscribeIsDeniedWithSafeReason()throws Exception{
         Fake db=new Fake();List<String> events=new ArrayList<>();
         UcSmsServer u=new UcSmsServer("1001","password-1234".getBytes(StandardCharsets.UTF_8),db,events::add);

@@ -41,7 +41,7 @@ final class UcSmsServer {
         }
         return out;
     }
-    synchronized void refreshNames(){for(WebSocket c:new ArrayList<>(ready)){String t=sessions.get(c);if(t!=null&&c.isOpen())try{if(avatars!=null)avatars.revoke(t);selfAvatar(c,t);for(Map.Entry<String,String> e:directory(t).entrySet())sendStatus(c,t,e.getKey(),e.getValue());}catch(Exception e){log.accept("UC contact refresh unavailable");}}}
+    synchronized void refreshNames(){for(WebSocket c:new ArrayList<>(ready)){String t=sessions.get(c);if(t!=null&&c.isOpen())try{if(avatars!=null)try{avatars.revoke(t);}catch(Exception ignored){}selfAvatar(c,t);for(Map.Entry<String,String> e:directory(t).entrySet())sendStatus(c,t,e.getKey(),e.getValue());}catch(Exception e){log.accept("UC contact refresh unavailable");}}}
     private final Map<String,List<Challenge>> nonces=new HashMap<>();
     private final Map<WebSocket,String> sessions=new HashMap<>();
     private final Set<WebSocket> paths=new HashSet<>();
@@ -153,6 +153,6 @@ final class UcSmsServer {
         boolean sent=false;for(WebSocket c:new ArrayList<>(ready)){String t=sessions.get(c);if(t!=null&&c.isOpen())try{status(c,t,m.peer);notify(c,"RecvText",SmsProtocol.incoming(m,t));sent=true;}catch(Exception ignored){}}
         return sent;
     }
-    synchronized void close(WebSocket c){paths.remove(c);ready.remove(c);String t=sessions.remove(c);if(t!=null&&avatars!=null&&!sessions.containsValue(t))avatars.revoke(t);}
-    synchronized void shutdown(){for(WebSocket c:new ArrayList<>(paths))try{c.close(1001,"Gateway stopped");}catch(Exception ignored){}paths.clear();sessions.clear();ready.clear();nonces.clear();Arrays.fill(password,(byte)0);}
+    synchronized void close(WebSocket c){paths.remove(c);ready.remove(c);String t=sessions.remove(c);if(t!=null&&avatars!=null&&!sessions.containsValue(t))try{avatars.revoke(t);}catch(Exception ignored){}}
+    synchronized void shutdown(){if(avatars!=null)for(String t:new HashSet<>(sessions.values()))try{avatars.revoke(t);}catch(Exception ignored){}for(WebSocket c:new ArrayList<>(paths))try{c.close(1001,"Gateway stopped");}catch(Exception ignored){}paths.clear();sessions.clear();ready.clear();nonces.clear();Arrays.fill(password,(byte)0);}
 }

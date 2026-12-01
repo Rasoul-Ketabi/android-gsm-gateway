@@ -111,7 +111,7 @@ public final class GatewayService extends Service {
                 int slot=Arrays.asList(cfg.wifi.split(",")).indexOf(current);
                 log("LAN configured Wi-Fi match="+(slot>=0?Integer.toString(slot+1):"unknown/unmatched"));
             }catch(Exception e){log("LAN configured Wi-Fi match unavailable");}
-            if(ending){nextLpc.close();nextPal.shutdownMedia();return;}
+            if(ending){nextLpc.close();nextPal.shutdownMedia();if(avatars!=null){avatars.close();avatars=null;}return;}
             lpc=nextLpc;pal=nextPal;bound=a;boundWifi=wifiNetwork;boundHotspot=hotspot;boundAt=android.os.SystemClock.elapsedRealtime();reachabilityReported=false;address=a.getHostAddress();registered=false;
             nextLpc.start();nextPal.start();final PalProbe active=nextPal;
             mainSync(()->{if(!ending&&cfg.cellular)cellular.enable(active);});
