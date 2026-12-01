@@ -34,6 +34,13 @@ public class UcSmsCompatibilityTest {
     private void rpc(UcSmsServer u,Peer p,int id,String method,JSONObject params)throws JSONException{u.receive(p.socket,new JSONObject().put("jsonrpc","2.0").put("id",id).put("method",method).put("params",params).toString());}
     @Test public void actualNonceFlowAndSeparateChats()throws Exception{
         Fake db=new Fake();UcSmsServer u=new UcSmsServer("1001","password-1234".getBytes(StandardCharsets.UTF_8),db,s->{});
+        Map<String,String> storage=new HashMap<>();
+        PrivatePhonebook book=new PrivatePhonebook("1001",new PrivatePhonebook.Storage(){
+            public String load(String tenant){return storage.getOrDefault(tenant,"[]");}
+            public void save(String tenant,String data){storage.put(tenant,data);}
+        });
+        book.set("test",new JSONObject().put("display_name","Saved contact").put("info",new JSONObject().put("$tel_mobile","09123456789")));
+        u.configurePhonebook(book);
         Peer first=new Peer(),other=new Peer(),auth=new Peer();
         String url="/uc/wssep?tenant=test&user=1001";
         u.open(first.socket,url);String nonce=first.last().getJSONObject("params").getString("nonce");u.close(first.socket);
@@ -42,6 +49,9 @@ public class UcSmsCompatibilityTest {
         assertFalse(auth.closed);assertTrue(auth.last().getJSONObject("params").getBoolean("result"));
         rpc(u,auth,1,"GetProperties",new JSONObject());assertEquals(3,auth.result(1).getJSONObject("buddylist").getJSONArray("user").length());assertEquals("You",auth.result(1).getJSONObject("profile").getString("name"));
         rpc(u,auth,2,"GetAllUsers",new JSONObject());assertEquals(3,auth.result(2).getJSONArray("user").length());
+        JSONArray users=auth.result(2).getJSONArray("user");
+        assertEquals("+989123456789",users.getJSONObject(1).getString("user_id"));assertEquals("Saved contact",users.getJSONObject(1).getString("user_name"));
+        assertEquals("+989351234567",users.getJSONObject(2).getString("user_name"));
         rpc(u,auth,3,"SubscribeStatus",new JSONObject());rpc(u,auth,4,"GetUnreadText",new JSONObject());
         JSONArray a=auth.result(4).getJSONArray("message");assertEquals("+989123456789",a.getJSONObject(0).getJSONObject("sender").getString("user_id"));assertNotEquals(a.getJSONObject(0).getJSONObject("sender").getString("user_id"),a.getJSONObject(1).getJSONObject("sender").getString("user_id"));
         rpc(u,auth,5,"SearchTexts",new JSONObject().put("user_id",SmsProtocol.thread("09123456789")));assertEquals(SmsProtocol.thread("09123456789"),auth.result(5).getJSONObject("senders").getJSONObject("sms").getString("user_id"));
