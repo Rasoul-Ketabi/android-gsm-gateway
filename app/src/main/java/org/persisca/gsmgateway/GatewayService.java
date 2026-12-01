@@ -22,7 +22,7 @@ public final class GatewayService extends Service {
     private volatile boolean ending,busy;
     private GatewayConfig cfg;private PalProbe.Identity identity;
     private volatile PalProbe pal;private LpcServer lpc;private JmDNS mdns;private WifiManager.MulticastLock multicast;private PowerManager.WakeLock wake;
-    private InetAddress bound;private CellularController cellular;
+    private InetAddress bound;private android.net.Network boundWifi;private boolean boundHotspot;private CellularController cellular;
     private final Runnable tick=new Runnable(){public void run(){if(ending)return;if(!busy){busy=true;io.execute(()->{try{reconcile();}catch(Exception e){log("Network/listener error: "+e.getClass().getSimpleName());state("Waiting for LAN / retrying");}finally{busy=false;}});}main.postDelayed(this,4000);}};
     @Override public IBinder onBind(Intent i){return null;}
     @Override public void onCreate(){super.onCreate();current=this;cellular=new CellularController(this,this::log);}
@@ -70,12 +70,14 @@ public final class GatewayService extends Service {
     private void reconcile()throws Exception{
         if(ending||cfg==null||identity==null)return;
         InetAddress a=LanSelector.choose(this,cfg);
-        if(Objects.equals(a,bound)&&pal!=null&&!pal.listenerFailed()){
+        android.net.Network wifiNetwork=LanSelector.wifiNetwork(this,a);
+        boolean hotspot=LanSelector.isSoftAp(this,a);
+        if(Objects.equals(a,bound)&&Objects.equals(wifiNetwork,boundWifi)&&hotspot==boundHotspot&&pal!=null&&!pal.listenerFailed()){
             registered=pal.hasMainRegistration();smsConnected=pal.smsConnected();lpcConnected=pal.lpcConnected();
-            if(mdns!=null&&!mdns.getHostName().equalsIgnoreCase(cfg.host+".")){state("Hostname conflict — reconnect or use manual LAN DNS");}
+            if(cfg.host.endsWith(".local")&&(mdns==null||!mdns.getHostName().equalsIgnoreCase(cfg.host+".")))advertise(a);
             return;
         }
-        if(pal!=null||bound!=null){log("LAN address changed; closing old listeners");releaseListeners();}
+        if(pal!=null||bound!=null){log("LAN address or Wi-Fi network changed; closing old listeners");releaseListeners();}
         if(a==null){address="";state("Waiting for Wi-Fi / hotspot");return;}
         LpcServer nextLpc=null;PalProbe nextPal=null;
         try{
@@ -83,34 +85,41 @@ public final class GatewayService extends Service {
             nextPal=new PalProbe(new InetSocketAddress(a,cfg.port),identity.tls,cfg.user,cfg.password,cfg.wifi,identity.spki,nextLpc,this::log);
             nextPal.setAdvertisedHost(cfg.host);try{String tenant=new LpcIdentityStore(this,cfg,identity.spki).restore(nextLpc);if(tenant!=null){nextPal.restoreLpcTenant(tenant);log("LPC authorization restored for same account and TLS identity");}}catch(Exception e){log("LPC saved authorization unavailable; re-login once");}byte[] key=new SettingsVault(this).sipSecret();try{nextPal.configureGrantKey(key);}finally{Arrays.fill(key,(byte)0);}
             if(new SettingsVault(this).prefs.getBoolean("smsReceive",false))nextPal.configureSms(SmsStore.get(this),new SettingsVault(this).prefs.getBoolean("smsPreview",false));
-            nextPal.configureMedia(()->new RtcLab(getApplicationContext(),this::log,cfg.source,cfg.rate));
-            if(cfg.cellular)nextPal.configureGsm(cellular,()->new RtcLab(getApplicationContext(),this::log,cfg.source,cfg.rate,true,cfg.backend!=0,cfg.backend==2));
+            nextPal.configureMedia(()->new RtcLab(getApplicationContext(),this::log,cfg.source,cfg.rate).onLan(a,hotspot));
+            if(cfg.cellular)nextPal.configureGsm(cellular,()->new RtcLab(getApplicationContext(),this::log,cfg.source,cfg.rate,true,cfg.backend!=0,cfg.backend==2).onLan(a,hotspot));
+            log("LAN media mode="+(hotspot?"SoftAP interface":"standard")+"; configured Wi-Fi count="+cfg.wifi.split(",").length);
             if(ending){nextLpc.close();nextPal.shutdownMedia();return;}
-            lpc=nextLpc;pal=nextPal;bound=a;address=a.getHostAddress();registered=false;
+            lpc=nextLpc;pal=nextPal;bound=a;boundWifi=wifiNetwork;boundHotspot=hotspot;address=a.getHostAddress();registered=false;
             nextLpc.start();nextPal.start();final PalProbe active=nextPal;
             mainSync(()->{if(!ending&&cfg.cellular)cellular.enable(active);});
-            if(cfg.host.endsWith(".local")){
-                try{
-                    WifiManager wifi=getApplicationContext().getSystemService(WifiManager.class);
-                    if(wifi!=null){multicast=wifi.createMulticastLock("gsmgateway-mdns");multicast.setReferenceCounted(false);multicast.acquire();}
-                    String label=cfg.host.substring(0,cfg.host.length()-6);
-                    mdns=JmDNS.create(a,label);
-                    mdns.registerService(ServiceInfoCreate(label,cfg.port));
-                    if(!mdns.getHostName().equalsIgnoreCase(cfg.host+"."))throw new IOException("mDNS hostname conflict");
-                    log("Stable local DNS advertised");
-                }catch(Exception e){log("mDNS advertisement unavailable: "+e.getClass().getSimpleName());state("LAN active; local DNS not verified");return;}
-            }
-            state("Listening on local network");log("Gateway listeners bound to current LAN");
+            if(cfg.host.endsWith(".local"))advertise(a);else state("Listening on local network");
+            log("Gateway listeners bound to current LAN");
+
         }catch(Exception e){if(nextLpc!=null)nextLpc.close();if(nextPal!=null){nextPal.shutdownMedia();try{nextPal.stop(500);}catch(Exception ignored){}}releaseListeners();throw e;}
+    }
+    private void advertise(InetAddress a){
+        releaseMdns();
+        try{
+            WifiManager wifi=getApplicationContext().getSystemService(WifiManager.class);
+            if(wifi!=null){multicast=wifi.createMulticastLock("gsmgateway-mdns");multicast.setReferenceCounted(false);multicast.acquire();}
+            String label=cfg.host.substring(0,cfg.host.length()-6);
+            mdns=JmDNS.create(a,label);
+            mdns.registerService(ServiceInfoCreate(label,cfg.port));
+            if(!mdns.getHostName().equalsIgnoreCase(cfg.host+"."))throw new IOException("mDNS hostname conflict");
+            log("Stable local DNS advertised");state("Listening on local network");
+        }catch(Exception e){releaseMdns();log("mDNS advertisement unavailable: "+e.getClass().getSimpleName());state("LAN active; local DNS not verified");}
+    }
+    private void releaseMdns(){
+        if(mdns!=null){try{mdns.close();}catch(Exception ignored){}mdns=null;}
+        if(multicast!=null){try{multicast.release();}catch(Exception ignored){}multicast=null;}
     }
     private static javax.jmdns.ServiceInfo ServiceInfoCreate(String label,int port){return javax.jmdns.ServiceInfo.create("_gsmgateway._tcp.local.",label,port,"GSM Gateway");}
     private void releaseListeners(){
         try{mainSync(()->cellular.disable());}catch(Exception ignored){}
-        PalProbe old=pal;LpcServer lp=lpc;pal=null;lpc=null;bound=null;address="";registered=false;smsConnected=false;lpcConnected=false;
+        PalProbe old=pal;LpcServer lp=lpc;pal=null;lpc=null;bound=null;boundWifi=null;boundHotspot=false;address="";registered=false;smsConnected=false;lpcConnected=false;
         if(old!=null){try{old.shutdownMedia();}catch(Exception ignored){}try{old.stop(1000);}catch(Exception ignored){}}
         if(lp!=null)lp.close();
-        if(mdns!=null){try{mdns.close();}catch(Exception ignored){}mdns=null;}
-        if(multicast!=null){try{multicast.release();}catch(Exception ignored){}multicast=null;}
+        releaseMdns();
     }
     private void stopRequested(){
         if(ending)return;ending=true;stopping=true;status="Stopping";main.removeCallbacks(tick);

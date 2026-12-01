@@ -45,6 +45,17 @@ final class SmsProtocol {
         if(!thread(a).equals(id))throw new IllegalArgumentException("Invalid SMS thread");
         return a;
     }
+    // Numeric peer identifiers on the wire allow the stock iOS chat title and call action
+    // to use a phone number. Keep old internal IDs accepted for cached clients.
+    static String wirePeer(String peer){
+        if(peer.startsWith("sms-num-")){String a=peerAddress(peer);if(a.matches("\\+?[0-9]{7,15}"))return a;}
+        return peer;
+    }
+    static String internalPeer(String peer){
+        if(peer.matches("\\+?[0-9]{7,15}"))return thread(peer);
+        if(BUDDY.equals(peer))return peer;
+        peerAddress(peer);return peer;
+    }
     static Command direct(String destination,String encoded){
         String a=address(destination),text=unescape(encoded);
         if(!a.matches("\\+?[0-9]{7,15}")||text.trim().isEmpty()||text.length()>1200||text.indexOf('\0')>=0)throw new IllegalArgumentException("Invalid SMS destination or text");
@@ -53,5 +64,5 @@ final class SmsProtocol {
     static String time(long millis){SimpleDateFormat f=new SimpleDateFormat("yyyy-MM-dd HH:mm:ss",Locale.ROOT);f.setTimeZone(TimeZone.getTimeZone("UTC"));return f.format(new Date(millis));}
     static String id(long id,long ts){return id+"_"+time(ts).substring(0,7).replace("-","");}
     static JSONObject sender(String tenant,String id)throws JSONException{return new JSONObject().put("tenant",tenant).put("user_id",id);}
-    static JSONObject incoming(SmsChat.Message m,String tenant)throws JSONException{return new JSONObject().put("sender",sender(tenant,m.peer)).put("ctype",1).put("text",escape(m.text)).put("action_id",m.id).put("sent_ltime",time(m.time)).put("sent_tstamp",m.time).put("tstamp",m.time).put("topic_id",m.peer);}
+    static JSONObject incoming(SmsChat.Message m,String tenant)throws JSONException{return new JSONObject().put("sender",sender(tenant,wirePeer(m.peer))).put("ctype",1).put("text",escape(m.text)).put("action_id",m.id).put("sent_ltime",time(m.time)).put("sent_tstamp",m.time).put("tstamp",m.time).put("topic_id",wirePeer(m.peer));}
 }

@@ -7,6 +7,21 @@ import java.util.*;
 final class LanSelector {
     private static boolean usable(InetAddress a){return a instanceof Inet4Address&&a.isSiteLocalAddress()&&!a.isLoopbackAddress();}
     private static boolean lanInterface(String name){return name.matches("(?i)(wlan|swlan|ap|softap|wifi|eth|rndis|usb)[0-9._-]*");}
+    static Network wifiNetwork(Context c,InetAddress address){
+        if(address==null)return null;
+        ConnectivityManager cm=c.getSystemService(ConnectivityManager.class);
+        if(cm!=null)for(Network n:cm.getAllNetworks()){
+            NetworkCapabilities caps=cm.getNetworkCapabilities(n);LinkProperties lp=cm.getLinkProperties(n);
+            if(caps==null||lp==null||!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)||caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))continue;
+            for(LinkAddress la:lp.getLinkAddresses())if(address.equals(la.getAddress()))return n;
+        }
+        return null;
+    }
+    static boolean isSoftAp(Context c,InetAddress address)throws Exception{
+        if(address==null||wifiNetwork(c,address)!=null)return false;
+        NetworkInterface ni=NetworkInterface.getByInetAddress(address);
+        return ni!=null&&ni.isUp()&&ni.getName().matches("(?i)(wlan|swlan|ap|softap|wifi)[0-9._-]*");
+    }
     static InetAddress choose(Context c,GatewayConfig cfg)throws Exception{
         if(!cfg.automatic){if(!cfg.ip.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}"))throw new IllegalArgumentException("Numeric IPv4 required");InetAddress a=InetAddress.getByName(cfg.ip);if(!usable(a))throw new IllegalArgumentException("Private LAN IPv4 required");return a;}
         ConnectivityManager cm=c.getSystemService(ConnectivityManager.class);

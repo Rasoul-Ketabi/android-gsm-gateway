@@ -109,11 +109,11 @@ final class SmsStore extends SQLiteOpenHelper implements SmsChat {
             while(c.moveToNext()){Message m=row(c);int size=SmsProtocol.escape(m.text).getBytes(StandardCharsets.UTF_8).length+400;if(bytes+size>40000&&!rows.isEmpty())break;bytes+=size;rows.add(m);}
         }return rows;
     }
-    @Override public synchronized List<Message> unread()throws Exception{return query("unread=1 AND outgoing=0",null,"id ASC",100);}
+    @Override public synchronized List<Message> unread()throws Exception{return query("unread=1 AND outgoing=0 AND kind!=3",null,"id ASC",100);}
     @Override public synchronized List<Message> history(String peer,int limit,long begin,long end,boolean asc)throws Exception{
         String order=asc?"ts ASC,id ASC":"ts DESC,id DESC";
-        if(SmsProtocol.BUDDY.equals(peer))return query("messages.peer_key IS NULL AND ts>=? AND ts<=?",new String[]{Long.toString(begin),Long.toString(end)},order,limit);
-        return query("messages.peer_key=? AND ts>=? AND ts<=?",new String[]{threadKey(SmsProtocol.peerAddress(peer)),Long.toString(begin),Long.toString(end)},order,limit);
+        if(SmsProtocol.BUDDY.equals(peer))return query("kind!=3 AND messages.peer_key IS NULL AND ts>=? AND ts<=?",new String[]{Long.toString(begin),Long.toString(end)},order,limit);
+        return query("kind!=3 AND messages.peer_key=? AND ts>=? AND ts<=?",new String[]{threadKey(SmsProtocol.peerAddress(peer)),Long.toString(begin),Long.toString(end)},order,limit);
     }
     @Override public synchronized void read(long id){if(id<=0)return;ContentValues v=new ContentValues();v.put("unread",0);getWritableDatabase().update("messages",v,"id=? AND outgoing=0",new String[]{Long.toString(id)});}
     synchronized int count(){try(Cursor c=getReadableDatabase().rawQuery("SELECT count(*) FROM messages",null)){return c.moveToFirst()?c.getInt(0):0;}}
@@ -147,7 +147,7 @@ final class SmsStore extends SQLiteOpenHelper implements SmsChat {
             if(parts.size()==1)manager.sendTextMessage(command.number,null,parts.get(0),sent.get(0),delivery.get(0));
             else manager.sendMultipartTextMessage(command.number,null,parts,sent,delivery);
             GatewayLog.add(context,"SMS submitted to Android radio; awaiting sent results; parts="+parts.size());
-        }catch(Exception e){ContentValues v=new ContentValues();v.put("state",2);getWritableDatabase().update("messages",v,"id=?",new String[]{Long.toString(m.id)});Message notice=insert("[Gateway] Submission failed. No automatic retry.",false,true,null,3,0,command.number);GatewayService.publishSms(notice,false);throw e;}
+        }catch(Exception e){ContentValues v=new ContentValues();v.put("state",2);getWritableDatabase().update("messages",v,"id=?",new String[]{Long.toString(m.id)});GatewayLog.add(context,"SMS radio submission failed; no automatic retry");throw e;}
         return m;
     }
     private PendingIntent receipt(long id,int part,boolean delivery){
@@ -165,6 +165,7 @@ final class SmsStore extends SQLiteOpenHelper implements SmsChat {
         else {if(((s|f)&bit)!=0||state==2)return null;if(ok)s|=bit;else f|=bit;v.put("sent",s);v.put("fail",f);if((s|f)==all){v.put("state",f==0?1:2);notice=f==0?"Sent by Android radio (delivery may be pending)":"Send failed or partial; no automatic retry";}}
         d.update("messages",v,"id=?",new String[]{Long.toString(id)});
         if(notice==null)return null;
-        return insert("[Gateway] "+notice,false,true,null,3,0,destination);
+        GatewayLog.add(context,"SMS carrier status: "+notice);
+        return null; // Delivery metadata is not a message from the contact.
     }
 }

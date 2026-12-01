@@ -16,6 +16,8 @@ import java.util.function.Consumer;
 final class RtcLab implements LabMedia {
     private static boolean initialized;
     private final Context context;
+    private String hotspotAddress="";
+    RtcLab onLan(java.net.InetAddress address,boolean hotspot){if(hotspot)hotspotAddress=address.getHostAddress();return this;}
     private final Consumer<String> log;
     private final CrashTrace trace;
     private final int inputSource,forcedRate;
@@ -123,7 +125,15 @@ final class RtcLab implements LabMedia {
         if(rootMode)adm.setAudioRecordEnabled(false);
         adm.setMicrophoneMute(controlOnly&&!rootMode);adm.setSpeakerMute(controlOnly&&!rootMode);
         step("create peer connection factory");
-        factory=PeerConnectionFactory.builder().setAudioDeviceModule(adm).createPeerConnectionFactory();
+        PeerConnectionFactory.Builder fb=PeerConnectionFactory.builder().setAudioDeviceModule(adm);
+        if(!hotspotAddress.isEmpty()){
+            PeerConnectionFactory.Options options=new PeerConnectionFactory.Options();
+            // SoftAP may not be represented by an Android ConnectivityManager Network.
+            options.disableNetworkMonitor=true;
+            options.networkIgnoreMask=(1<<2)|(1<<3)|(1<<4);
+            fb.setOptions(options);log.accept("WebRTC SoftAP interface discovery enabled");
+        }
+        factory=fb.createPeerConnectionFactory();
         PeerConnection.RTCConfiguration cfg=new PeerConnection.RTCConfiguration(Collections.emptyList());
         cfg.sdpSemantics=PeerConnection.SdpSemantics.UNIFIED_PLAN;
         cfg.iceTransportsType=PeerConnection.IceTransportsType.ALL;
@@ -175,8 +185,9 @@ final class RtcLab implements LabMedia {
         if(closed||pc==null||gathering==null||pc.iceGatheringState()!=PeerConnection.IceGatheringState.COMPLETE)return;
         SessionDescription d=pc.getLocalDescription();if(d==null)return;
         Result r=gathering;gathering=null;main.removeCallbacks(timeout);
-        if(!d.description.contains("a=candidate:")){log.accept("No local ICE candidate");r.failed();return;}
-        reportDirection("local",d.description);if(!AudioSdp.bidirectional(d.description)){log.accept("Local SDP not bidirectional; refusing one-way lab call");r.failed();return;}step("ICE gathered; SDP ready");log.accept("WebRTC SDP ready (ICE gathered)");r.ready(d.description);
+        String sdp=hotspotAddress.isEmpty()?d.description:LanIce.forAddress(d.description,hotspotAddress);
+        if(!sdp.contains("a=candidate:")){log.accept("No local ICE candidate"+(hotspotAddress.isEmpty()?"":" for SoftAP interface"));r.failed();return;}
+        reportDirection("local",sdp);if(!AudioSdp.bidirectional(sdp)){log.accept("Local SDP not bidirectional; refusing one-way lab call");r.failed();return;}step("ICE gathered; SDP ready");log.accept("WebRTC SDP ready (ICE gathered)");r.ready(sdp);
     }
     private void create(boolean answer,Result cb){
         Observer o=new Observer(){public void onCreateSuccess(SessionDescription d){local(d,cb);}public void onCreateFailure(String e){fail(cb);}};
