@@ -79,6 +79,7 @@ final class PrivatePhonebook {
         String name=text(p.optString("display_name",""),150);if(name.isEmpty())name=info.optString("$tel_mobile",info.optString("$tel_home",info.optString("$tel_work","")));if(name.isEmpty())throw new IllegalArgumentException("Name required");
         // The stock client can only edit three standard phone fields; retain extra numbers.
         if(old!=null){JSONObject prior=old.getJSONObject("info");for(Iterator<String> it=prior.keys();it.hasNext();){String k=it.next();if(k.startsWith("$tel_extra_")&&!info.has(k))info.put(k,prior.getString(k));}}
+        if(info.length()>128)throw new IllegalArgumentException("Too many contact fields");
         JSONObject o=obj("aid",id,"phonebook",book,"display_name",name,"user",user,"shared",false,"info",info);
         if(old==null)a.put(o);else for(int i=0;i<a.length();i++)if(id.equals(a.getJSONObject(i).getString("aid"))){a.put(i,o);break;}
         save(tenant,a);return publicContact(o);

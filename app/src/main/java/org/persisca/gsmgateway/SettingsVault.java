@@ -17,7 +17,7 @@ final class SettingsVault {
     private static final String ALIAS="gsm-gateway-settings-v1";
     final SharedPreferences prefs;
     SettingsVault(Context c){prefs=c.getSharedPreferences("gateway-settings-v1",Context.MODE_PRIVATE);}
-    private SecretKey key() throws Exception {
+    private SecretKey key() throws Exception {synchronized(SettingsVault.class){
         KeyStore ks=KeyStore.getInstance("AndroidKeyStore");ks.load(null);
         java.security.Key existing=ks.getKey(ALIAS,null);
         if(existing instanceof SecretKey)return (SecretKey)existing;
@@ -25,11 +25,11 @@ final class SettingsVault {
         kg.init(new KeyGenParameterSpec.Builder(ALIAS,KeyProperties.PURPOSE_ENCRYPT|KeyProperties.PURPOSE_DECRYPT)
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).setKeySize(256).build());
         return kg.generateKey();
-    }
-    synchronized byte[] sipSecret()throws Exception{
+    }}
+    byte[] sipSecret()throws Exception{synchronized(SettingsVault.class){
         String stored=get("sipSecret","");if(!stored.isEmpty())return Base64.decode(stored,Base64.NO_WRAP);
         byte[] key=new byte[32];new java.security.SecureRandom().nextBytes(key);SharedPreferences.Editor e=prefs.edit();put(e,"sipSecret",Base64.encodeToString(key,Base64.NO_WRAP));if(!e.commit())throw new java.io.IOException("Grant key storage failed");return key;
-    }
+    }}
     void put(SharedPreferences.Editor editor,String name,String value)throws Exception{editor.putString(name,seal(name,value));}
     String seal(String name,String value)throws Exception{
         Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.ENCRYPT_MODE,key());

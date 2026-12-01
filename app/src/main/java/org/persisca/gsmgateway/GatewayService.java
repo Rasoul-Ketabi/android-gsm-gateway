@@ -47,7 +47,9 @@ public final class GatewayService extends Service {
                 }finally{Arrays.fill(pw,'\0');}
                 if(!cfg.host.isEmpty()&&!identity.matchesHost(cfg.host))throw new IllegalArgumentException("TLS certificate does not match hostname");
                 endpoint=cfg.host.isEmpty()?cfg.ip:cfg.host;
+                if(ending)return;
                 contactsSync=new ContactAutoSync(this,cfg,identity.spki);
+                if(ending){contactsSync.close();return;}
                 wake=getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"gsmgateway:running");wake.setReferenceCounted(false);wake.acquire();
                 log("Gateway foreground service started; audio backend="+cfg.backend+" automatic LAN="+cfg.automatic);
                 if(!ending)try{reconcile();}catch(Exception e){log("Initial LAN unavailable: "+e.getClass().getSimpleName());state("Waiting for LAN / retrying");}

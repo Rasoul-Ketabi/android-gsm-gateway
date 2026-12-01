@@ -24,7 +24,7 @@ public final class ContactsActivity extends Activity {
     private final Handler main=new Handler(Looper.getMainLooper());
     private LinearLayout controls,results;private TextView summary,pageLabel;
     private EditText search;private CheckBox sync,merge;private Button previous,next;
-    private PhonebookVault scope;private PrivatePhonebook book;private String tenant;private boolean busy,dead,hydrating;
+    private PhonebookVault scope;private PrivatePhonebook book;private String tenant;private boolean busy,dead,hydrating,refreshRequested,hasNext;
     private int offset;private String query="";
     interface Work{void run()throws Exception;}
     @Override public void onCreate(Bundle b){
@@ -79,7 +79,7 @@ public final class ContactsActivity extends Activity {
             s.rememberTenant(t);
             PrivatePhonebook pb=PhonebookVault.book(this,cfg,identity.spki);
             boolean enabled=s.autoSync(t);String chosen=t;
-            main.post(()->{if(dead)return;scope=s;tenant=chosen;book=pb;setChecked(enabled);main.post(this::loadPage);});
+            main.post(()->{if(dead)return;scope=s;tenant=chosen;book=pb;setChecked(enabled);refreshRequested=true;});
         });
     }
     private int dp(int n){return Math.round(getResources().getDisplayMetrics().density*n);}
@@ -92,13 +92,13 @@ public final class ContactsActivity extends Activity {
     private void toast(String text){if(!dead)Toast.makeText(this,text,Toast.LENGTH_LONG).show();}
     private void task(Work w){
         if(busy||dead)return;busy=true;enabled(controls,false);
-        io.execute(()->{try{w.run();}catch(Exception e){GatewayLog.add(this,"Contact operation unavailable: "+e.getClass().getSimpleName());main.post(()->toast("Contact operation failed. Check permission, file format or capacity."));}finally{main.post(()->{if(dead)return;busy=false;enabled(controls,book!=null);if(book==null&&summary.getText().toString().startsWith("Opening"))summary.setText("Phonebook unavailable. Check Gateway setup and pair first.");});}});
+        io.execute(()->{try{w.run();}catch(Exception e){GatewayLog.add(this,"Contact operation unavailable: "+e.getClass().getSimpleName());main.post(()->toast("Contact operation failed. Check permission, file format or capacity."));}finally{main.post(()->{if(dead)return;busy=false;enabled(controls,book!=null);previous.setEnabled(book!=null&&offset>0);next.setEnabled(book!=null&&hasNext);if(book==null&&summary.getText().toString().startsWith("Opening"))summary.setText("Phonebook unavailable. Check Gateway setup and pair first.");if(refreshRequested){refreshRequested=false;loadPage();}});}});
     }
-    private void changed(){GatewayService.phonebookChanged();main.post(()->{if(!dead){offset=0;main.post(this::loadPage);}});}
+    private void changed(){GatewayService.phonebookChanged();main.post(()->{if(!dead){offset=0;refreshRequested=true;if(!busy){refreshRequested=false;loadPage();}}});}
     private void loadPage(){
         if(book==null||busy||dead)return;final String q=query;final int start=offset;
         task(()->{
-            int total=book.count(tenant);JSONArray request=new JSONArray();JSONObject p=new JSONObject().put("search_text",q).put("offset",start).put("limit",PAGE);
+            int total=book.count(tenant);JSONObject p=new JSONObject().put("search_text",q).put("offset",start).put("limit",PAGE);
             JSONArray rows=book.list(tenant,p);List<JSONObject> contacts=new ArrayList<>();
             for(int i=0;i<rows.length();i++)contacts.add(book.get(tenant,new JSONObject().put("aid",rows.getJSONObject(i).getString("aid"))));
             main.post(()->{
@@ -113,7 +113,7 @@ public final class ContactsActivity extends Activity {
                     button(row,"Add SMS recipient",()->chooseRecipient(numbers),false);
                     button(row,"Delete",()->confirmDelete(o),false);
                 }
-                main.post(()->{if(!dead){previous.setEnabled(start>0&&!busy);next.setEnabled(contacts.size()==PAGE&&!busy);}});
+                hasNext=contacts.size()==PAGE;
             });
         });
     }
