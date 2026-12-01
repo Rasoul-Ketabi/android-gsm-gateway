@@ -54,7 +54,7 @@ public class ContactTransferTest{
         assertEquals(2,pb.count("a"));assertFalse(pb.names("a").containsKey("+442071234567"));
     }
     @Test public void foldedAndQuotedPrintable()throws Exception{
-        List<ContactTransfer.Contact> data=read("BEGIN:VCARD\nVERSION:2.1\nFN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:=D8=B9=\n=D9=84=D9=8C\nTEL:+98912\n 1234567\nEND:VCARD\n");
+        List<ContactTransfer.Contact> data=read("BEGIN:VCARD\nVERSION:2.1\nFN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:=D8=B9=\n=D9=84=DB=8C\nTEL:+98912\n 1234567\nEND:VCARD\n");
         assertEquals("علی",data.get(0).name);assertEquals("+989121234567",data.get(0).numbers.get(0));
     }
     @Test(expected=IOException.class) public void malformedFile()throws Exception{read("BEGIN:VCARD\nFN:bad\n");}

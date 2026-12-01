@@ -19,3 +19,6 @@ Open Android GSM Gateway > Contacts & Phonebook > Open contact manager. Pair Bre
 4. Create/edit/delete contact locally, refresh iPhone Phonebook; verify existing call and SMS names and manually add a recipient. Confirm original Android contacts and SMS history unchanged.
 5. Turn sync on, add/rename an Android contact and verify after next poll; turn off and confirm no further imports. Do not rely on sync for deletions.
 6. Regress standard Wi-Fi and hotspot voice, SMS and background wake. Multi-SSID last-only issue remains separate, unconfirmed in 0.7.5. No direct stock iOS contact permission/import or layout modifications.
+
+## CI correction
+Run #37: 57 tests, one failed because the quoted-printable fixture encoded Arabic dammatan (U+064C, D9 8C) rather than Persian yeh (U+06CC, DB 8C). Independent UTF-8/quoted-printable decoding confirmed the mismatch. Corrected the test bytes while keeping the Persian assertion, parser and production code unchanged. A new CI run is required; no release was produced by #37.
