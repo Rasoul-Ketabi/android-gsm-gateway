@@ -12,11 +12,13 @@ import java.util.concurrent.*;
 import javax.jmdns.*;
 
 public final class GatewayService extends Service {
-    static final String START="org.persisca.gsmgateway.START",STOP="org.persisca.gsmgateway.STOP";
+    static final String START="org.persisca.gsmgateway.START",STOP="org.persisca.gsmgateway.STOP",BOOT="org.persisca.gsmgateway.BOOT";
     private static final String CHANNEL="gateway-running";
     static volatile GatewayService current;
     static volatile String status="Stopped",address="",endpoint="";
-    static volatile boolean running,stopping,registered,smsConnected,lpcConnected;
+    static volatile boolean running,stopping,registered,smsConnected,lpcConnected,cpuLocked,wifiLocked,firewallActive;
+    static volatile String securityStatus="LAN policy ready; system firewall not verified";
+    private WifiManager.WifiLock wifiLock;private RootLanFirewall firewall;private LanPolicy boundPolicy;private long firewallCheck;
     private final Handler main=new Handler(Looper.getMainLooper());
     private final ExecutorService io=Executors.newSingleThreadExecutor();
     private volatile boolean ending,busy;
@@ -29,12 +31,19 @@ public final class GatewayService extends Service {
     @Override public void onCreate(){super.onCreate();current=this;cellular=new CellularController(this,this::log);}
     @Override public int onStartCommand(Intent i,int flags,int id){
         if(i!=null&&STOP.equals(i.getAction())){stopRequested();return START_NOT_STICKY;}
-        if(running||stopping)return START_NOT_STICKY;
+        SettingsVault prefs=new SettingsVault(this);boolean recover=prefs.prefs.getBoolean("serviceRecovery",false);
+        if(running||stopping)return recover?START_STICKY:START_NOT_STICKY;
+        boolean boot=i!=null&&BOOT.equals(i.getAction()),restored=i==null;
+        if(restored&&(!recover||!prefs.prefs.getBoolean("gatewayWanted",false))){stopSelf();return START_NOT_STICKY;}
+        if(boot&&(!prefs.prefs.getBoolean("bootStart",false)||!prefs.prefs.getBoolean("gatewayWanted",false))){stopSelf();return START_NOT_STICKY;}
+        if(restored&&Build.VERSION.SDK_INT>=34){BootReceiver.remind(this);stopSelf();return START_NOT_STICKY;}
+        boolean useMic=!boot;
         try{
             NotificationManager nm=getSystemService(NotificationManager.class);nm.createNotificationChannel(new NotificationChannel(CHANNEL,"Gateway running",NotificationManager.IMPORTANCE_LOW));
-            startForeground(6200,notification("Starting…"),ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE|(checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)==android.content.pm.PackageManager.PERMISSION_GRANTED?ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE:0));
-        }catch(Exception e){log("Foreground service start denied: "+e.getClass().getSimpleName());stopSelf();return START_NOT_STICKY;}
+            startForeground(6200,notification("Starting…"),ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE|(useMic&&checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)==android.content.pm.PackageManager.PERMISSION_GRANTED?ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE:0));
+        }catch(Exception e){log("Foreground service start denied: "+e.getClass().getSimpleName());if(boot||restored)BootReceiver.remind(this);stopSelf();return START_NOT_STICKY;}
         running=true;stopping=false;ending=false;state("Starting");busy=true;
+        prefs.prefs.edit().putBoolean("gatewayWanted",true).commit();getSystemService(NotificationManager.class).cancel(6201);
         io.execute(()->{
             try{
                 cfg=GatewayConfig.load(this);
@@ -50,13 +59,21 @@ public final class GatewayService extends Service {
                 if(ending)return;
                 contactsSync=new ContactAutoSync(this,cfg,identity.spki);
                 if(ending){contactsSync.close();return;}
-                wake=getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"gsmgateway:running");wake.setReferenceCounted(false);wake.acquire();
+                wake=getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"gsmgateway:running");wake.setReferenceCounted(false);wake.acquire();cpuLocked=wake.isHeld();
+                if(prefs.prefs.getBoolean("wifiKeepAwake",true))try{
+                    WifiManager wm=getApplicationContext().getSystemService(WifiManager.class);
+                    wifiLock=wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF,"gsmgateway:lan");wifiLock.setReferenceCounted(false);wifiLock.acquire();wifiLocked=wifiLock.isHeld();
+                }catch(Exception e){log("Wi-Fi lock unavailable");}
+                if(prefs.prefs.getBoolean("rootFirewall",false)){
+                    firewall=new RootLanFirewall();firewall.apply(null);firewall.verify(null);firewallActive=true;securityStatus="Root firewall blocking traffic until LAN ready";
+                }else{securityStatus="LAN policy active; no system firewall";firewallActive=false;}
+                log("Background locks: CPU="+cpuLocked+" Wi-Fi="+wifiLocked+" battery exemption="+getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName()));
                 log("Gateway foreground service started; audio backend="+cfg.backend+" automatic LAN="+cfg.automatic);
                 if(!ending)try{reconcile();}catch(Exception e){log("Initial LAN unavailable: "+e.getClass().getSimpleName());state("Waiting for LAN / retrying");}
                 main.post(()->{if(!ending)main.postDelayed(tick,4000);});
             }catch(Exception e){log("Gateway start failed: "+e.getClass().getSimpleName()+" ("+safeReason(e)+")");state("Setup incomplete");main.post(this::stopRequested);}
             finally{busy=false;}
-        });return START_NOT_STICKY;
+        });return recover?START_STICKY:START_NOT_STICKY;
     }
     private static String safeReason(Exception e){String m=e.getMessage();return m!=null&&Arrays.asList("Account or ports invalid","Invalid local hostname","Automatic LAN requires a stable hostname and matching TLS certificate","Select or generate TLS identity","Enter known iPhone Wi-Fi names","Phone role and permissions required","Exynos requires J7 Core Android 11–12","TLS certificate does not match hostname").contains(m)?m:"check setup and certificate";}
     private Notification notification(String s){
@@ -76,7 +93,13 @@ public final class GatewayService extends Service {
         InetAddress a=LanSelector.choose(this,cfg);
         android.net.Network wifiNetwork=LanSelector.wifiNetwork(this,a);
         boolean hotspot=LanSelector.isSoftAp(this,a);
-        if(Objects.equals(a,bound)&&Objects.equals(wifiNetwork,boundWifi)&&hotspot==boundHotspot&&pal!=null&&!pal.listenerFailed()){
+        LanPolicy policy=LanSelector.policy(a);
+        if(policy==null)a=null;
+        if(firewall!=null&&(!Objects.equals(policy,boundPolicy)||!firewallActive||android.os.SystemClock.elapsedRealtime()-firewallCheck>=30000)){
+            try{if(!Objects.equals(policy,boundPolicy)||!firewallActive)firewall.apply(policy);firewall.verify(policy);firewallActive=true;firewallCheck=android.os.SystemClock.elapsedRealtime();securityStatus=policy==null?"Root firewall blocking traffic until LAN ready":"Root firewall verified for selected LAN";}
+            catch(Exception e){firewallActive=false;securityStatus="Root firewall verification failed; listeners stopped";releaseListeners();try{firewall.apply(null);}catch(Exception ignored){}log("LAN security: root firewall unavailable");state("Root firewall unavailable");return;}
+        }
+        if(Objects.equals(policy,boundPolicy)&&Objects.equals(a,bound)&&Objects.equals(wifiNetwork,boundWifi)&&hotspot==boundHotspot&&pal!=null&&!pal.listenerFailed()){
             registered=pal.hasMainRegistration();smsConnected=pal.smsConnected();lpcConnected=pal.lpcConnected();
             if(!reachabilityReported&&android.os.SystemClock.elapsedRealtime()-boundAt>=20000){
                 reachabilityReported=true;
@@ -86,23 +109,23 @@ public final class GatewayService extends Service {
             return;
         }
         if(pal!=null||bound!=null){log("LAN address or Wi-Fi network changed; closing old listeners");releaseListeners();}
-        if(a==null){address="";state("Waiting for Wi-Fi / hotspot");return;}
+        if(a==null){address="";state("Waiting for Wi-Fi / hotspot");return;}final InetAddress selected=a;
         LpcServer nextLpc=null;PalProbe nextPal=null;
         try{
-            nextLpc=new LpcServer(a,cfg.lpcPort,identity.tls,this::log);
+            nextLpc=new LpcServer(a,cfg.lpcPort,identity.tls,this::log);nextLpc.restrictLan(policy);
             nextPal=new PalProbe(new InetSocketAddress(a,cfg.port),identity.tls,cfg.user,cfg.password,cfg.wifi,identity.spki,nextLpc,this::log);
-            PrivatePhonebook book=PhonebookVault.book(this,cfg,identity.spki);
+            nextPal.restrictLan(policy);PrivatePhonebook book=PhonebookVault.book(this,cfg,identity.spki);
             nextPal.configurePhonebook(book);
             PhonebookVault bookScope=new PhonebookVault(this,cfg,identity.spki);
             nextPal.observePhonebookTenant(t->{try{bookScope.rememberTenant(t);}catch(Exception e){log("Phonebook tenant save unavailable");}});
             nextPal.setAdvertisedHost(cfg.host);try{String tenant=new LpcIdentityStore(this,cfg,identity.spki).restore(nextLpc);if(tenant!=null){nextPal.restoreLpcTenant(tenant);if(bookScope.lastTenant()==null)bookScope.rememberTenant(tenant);log("LPC authorization restored for same account and TLS identity");}}catch(Exception e){log("LPC saved authorization unavailable; re-login once");}byte[] key=new SettingsVault(this).sipSecret();try{nextPal.configureGrantKey(key);}finally{Arrays.fill(key,(byte)0);}
             if(new SettingsVault(this).prefs.getBoolean("smsReceive",false)){
                 nextPal.configureSms(SmsStore.get(this),new SettingsVault(this).prefs.getBoolean("smsPreview",false));
-                try{avatars=new LocalAvatars(a,cfg.host,identity.tls,book,this::log);nextPal.configureAvatars(avatars);log("Local avatar HTTPS listener ready");}
+                try{avatars=new LocalAvatars(a,cfg.host,identity.tls,book,this::log,policy);nextPal.configureAvatars(avatars);log("Local avatar HTTPS listener ready");}
                 catch(Exception e){log("Local avatar HTTPS unavailable; continuing without avatars");}
             }
-            nextPal.configureMedia(()->new RtcLab(getApplicationContext(),this::log,cfg.source,cfg.rate).onLan(a,hotspot));
-            if(cfg.cellular)nextPal.configureGsm(cellular,()->new RtcLab(getApplicationContext(),this::log,cfg.source,cfg.rate,true,cfg.backend!=0,cfg.backend==2).onLan(a,hotspot));
+            nextPal.configureMedia(()->new RtcLab(getApplicationContext(),this::log,cfg.source,cfg.rate).onLan(selected,hotspot).restrictLan(policy));
+            if(cfg.cellular)nextPal.configureGsm(cellular,()->new RtcLab(getApplicationContext(),this::log,cfg.source,cfg.rate,true,cfg.backend!=0,cfg.backend==2).onLan(selected,hotspot).restrictLan(policy));
             log("LAN media mode="+(hotspot?"SoftAP interface":"standard")+"; configured Wi-Fi count="+cfg.wifi.split(",").length);
             if(!hotspot)try{
                 WifiManager wm=getApplicationContext().getSystemService(WifiManager.class);
@@ -112,7 +135,7 @@ public final class GatewayService extends Service {
                 log("LAN configured Wi-Fi match="+(slot>=0?Integer.toString(slot+1):"unknown/unmatched"));
             }catch(Exception e){log("LAN configured Wi-Fi match unavailable");}
             if(ending){nextLpc.close();nextPal.shutdownMedia();if(avatars!=null){avatars.close();avatars=null;}return;}
-            lpc=nextLpc;pal=nextPal;bound=a;boundWifi=wifiNetwork;boundHotspot=hotspot;boundAt=android.os.SystemClock.elapsedRealtime();reachabilityReported=false;address=a.getHostAddress();registered=false;
+            lpc=nextLpc;pal=nextPal;bound=a;boundPolicy=policy;boundWifi=wifiNetwork;boundHotspot=hotspot;boundAt=android.os.SystemClock.elapsedRealtime();reachabilityReported=false;address=a.getHostAddress();registered=false;
             nextLpc.start();nextPal.start();final PalProbe active=nextPal;
             mainSync(()->{if(!ending&&cfg.cellular)cellular.enable(active);});
             if(cfg.host.endsWith(".local"))advertise(a);else state("Listening on local network");
@@ -139,17 +162,22 @@ public final class GatewayService extends Service {
     private static javax.jmdns.ServiceInfo ServiceInfoCreate(String label,int port){return javax.jmdns.ServiceInfo.create("_gsmgateway._tcp.local.",label,port,"GSM Gateway");}
     private void releaseListeners(){
         try{mainSync(()->cellular.disable());}catch(Exception ignored){}
-        PalProbe old=pal;LpcServer lp=lpc;pal=null;lpc=null;bound=null;boundWifi=null;boundHotspot=false;address="";registered=false;smsConnected=false;lpcConnected=false;
+        PalProbe old=pal;LpcServer lp=lpc;pal=null;lpc=null;bound=null;boundPolicy=null;boundWifi=null;boundHotspot=false;address="";registered=false;smsConnected=false;lpcConnected=false;
         if(old!=null){try{old.shutdownMedia();}catch(Exception ignored){}try{old.stop(1000);}catch(Exception ignored){}}
         if(lp!=null)lp.close();
         if(avatars!=null){avatars.close();avatars=null;}
         releaseMdns();
     }
-    private void stopRequested(){
-        if(ending)return;ending=true;stopping=true;status="Stopping";main.removeCallbacks(tick);if(contactsSync!=null)contactsSync.close();
-        io.execute(()->{releaseListeners();if(wake!=null&&wake.isHeld())wake.release();main.post(()->{running=false;stopping=false;status="Stopped";endpoint="";stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();});});
+    private void releasePower(){
+        if(wake!=null&&wake.isHeld())wake.release();cpuLocked=false;
+        if(wifiLock!=null&&wifiLock.isHeld())wifiLock.release();wifiLocked=false;
     }
-    @Override public void onDestroy(){main.removeCallbacks(tick);if(contactsSync!=null)contactsSync.close();if(!ending){ending=true;stopping=true;io.execute(()->{releaseListeners();if(wake!=null&&wake.isHeld())wake.release();running=false;stopping=false;status="Stopped";endpoint="";});}if(current==this)current=null;io.shutdown();super.onDestroy();}
+    private void stopRequested(){
+        new SettingsVault(this).prefs.edit().putBoolean("gatewayWanted",false).commit();
+        if(ending)return;ending=true;stopping=true;status="Stopping";main.removeCallbacks(tick);if(contactsSync!=null)contactsSync.close();
+        io.execute(()->{releaseListeners();releasePower();if(firewall!=null){try{firewall.remove();securityStatus="Root firewall removed on stop";}catch(Exception e){securityStatus="Root firewall cleanup failed; use Remove firewall rules";log("Root firewall cleanup failed");}firewallActive=false;}main.post(()->{running=false;stopping=false;status="Stopped";endpoint="";stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();});});
+    }
+    @Override public void onDestroy(){main.removeCallbacks(tick);if(contactsSync!=null)contactsSync.close();if(!ending){ending=true;stopping=true;io.execute(()->{releaseListeners();releasePower();firewallActive=false;running=false;stopping=false;status="Stopped";endpoint="";});}if(current==this)current=null;io.shutdown();super.onDestroy();}
     static void phonebookChanged(){GatewayService s=current;if(s==null||s.ending)return;try{s.io.execute(()->{PalProbe p=s.pal;if(p!=null&&!s.ending)p.refreshPhonebookNames();});}catch(RejectedExecutionException ignored){}}
     static void smsDirectoryChanged(String peer){GatewayService s=current;if(s==null||s.ending)return;try{s.io.execute(()->{PalProbe p=s.pal;if(p!=null)p.smsDirectoryChanged(peer);});}catch(java.util.concurrent.RejectedExecutionException ignored){}}
     static void publishSms(SmsChat.Message m,boolean push){GatewayService s=current;if(s==null||s.ending)return;try{s.io.execute(()->{PalProbe p=s.pal;if(p!=null&&!s.ending)try{p.publishSms(m,push);}catch(Exception e){s.log("SMS live publication failed");}});}catch(java.util.concurrent.RejectedExecutionException ignored){}}
