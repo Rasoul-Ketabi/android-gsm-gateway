@@ -36,8 +36,8 @@ public final class GatewayService extends Service {
         boolean boot=i!=null&&BOOT.equals(i.getAction()),restored=i==null;
         if(restored&&(!recover||!prefs.prefs.getBoolean("gatewayWanted",false))){stopSelf();return START_NOT_STICKY;}
         if(boot&&(!prefs.prefs.getBoolean("bootStart",false)||!prefs.prefs.getBoolean("gatewayWanted",false))){stopSelf();return START_NOT_STICKY;}
-        if(restored&&Build.VERSION.SDK_INT>=34){BootReceiver.remind(this);stopSelf();return START_NOT_STICKY;}
-        boolean useMic=!boot;
+        if(restored&&(Build.VERSION.SDK_INT>=34||!prefs.prefs.getBoolean("gsmPilot",false)||prefs.prefs.getInt("gsmAudio",0)==0)){BootReceiver.remind(this);stopSelf();return START_NOT_STICKY;}
+        boolean useMic=!boot&&!restored;
         try{
             NotificationManager nm=getSystemService(NotificationManager.class);nm.createNotificationChannel(new NotificationChannel(CHANNEL,"Gateway running",NotificationManager.IMPORTANCE_LOW));
             startForeground(6200,notification("Starting…"),ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE|(useMic&&checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)==android.content.pm.PackageManager.PERMISSION_GRANTED?ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE:0));
@@ -65,8 +65,12 @@ public final class GatewayService extends Service {
                     wifiLock=wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF,"gsmgateway:lan");wifiLock.setReferenceCounted(false);wifiLock.acquire();wifiLocked=wifiLock.isHeld();
                 }catch(Exception e){log("Wi-Fi lock unavailable");}
                 if(prefs.prefs.getBoolean("rootFirewall",false)){
+                    if(!prefs.prefs.edit().putBoolean("rootFirewallDirty",true).commit())throw new IOException("Firewall state storage failed");
                     firewall=new RootLanFirewall();firewall.apply(null);firewall.verify(null);firewallActive=true;securityStatus="Root firewall blocking traffic until LAN ready";
-                }else{securityStatus="LAN policy active; no system firewall";firewallActive=false;}
+                }else{
+                    if(prefs.prefs.getBoolean("rootFirewallDirty",false)){securityStatus="Previous root rules may remain; remove rules or enable root firewall";throw new IOException("Firewall cleanup required");}
+                    securityStatus="LAN policy active; no system firewall";firewallActive=false;
+                }
                 log("Background locks: CPU="+cpuLocked+" Wi-Fi="+wifiLocked+" battery exemption="+getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName()));
                 log("Gateway foreground service started; audio backend="+cfg.backend+" automatic LAN="+cfg.automatic);
                 if(!ending)try{reconcile();}catch(Exception e){log("Initial LAN unavailable: "+e.getClass().getSimpleName());state("Waiting for LAN / retrying");}
@@ -175,7 +179,7 @@ public final class GatewayService extends Service {
     private void stopRequested(){
         new SettingsVault(this).prefs.edit().putBoolean("gatewayWanted",false).commit();
         if(ending)return;ending=true;stopping=true;status="Stopping";main.removeCallbacks(tick);if(contactsSync!=null)contactsSync.close();
-        io.execute(()->{releaseListeners();releasePower();if(firewall!=null){try{firewall.remove();securityStatus="Root firewall removed on stop";}catch(Exception e){securityStatus="Root firewall cleanup failed; use Remove firewall rules";log("Root firewall cleanup failed");}firewallActive=false;}main.post(()->{running=false;stopping=false;status="Stopped";endpoint="";stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();});});
+        io.execute(()->{releaseListeners();releasePower();if(firewall!=null){try{firewall.remove();new SettingsVault(this).prefs.edit().putBoolean("rootFirewallDirty",false).commit();securityStatus="Root firewall removed on stop";}catch(Exception e){securityStatus="Root firewall cleanup failed; use Remove firewall rules";log("Root firewall cleanup failed");}firewallActive=false;}main.post(()->{running=false;stopping=false;status="Stopped";endpoint="";stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();});});
     }
     @Override public void onDestroy(){main.removeCallbacks(tick);if(contactsSync!=null)contactsSync.close();if(!ending){ending=true;stopping=true;io.execute(()->{releaseListeners();releasePower();firewallActive=false;running=false;stopping=false;status="Stopped";endpoint="";});}if(current==this)current=null;io.shutdown();super.onDestroy();}
     static void phonebookChanged(){GatewayService s=current;if(s==null||s.ending)return;try{s.io.execute(()->{PalProbe p=s.pal;if(p!=null&&!s.ending)p.refreshPhonebookNames();});}catch(RejectedExecutionException ignored){}}

@@ -53,8 +53,8 @@ public final class MainActivity extends Activity {
         securityText=label(securityOptions,"LAN policy enabled",14,INK,true);
         label(securityOptions,"Local IPv4 subnet only. Root firewall adds UID-specific egress protection; requires Magisk permission.",13,MUTED,false);
         option(securityOptions,"Keep Wi-Fi awake while running","wifiKeepAwake",true);
-        option(securityOptions,"Automatic service recovery","serviceRecovery",false);
-        option(securityOptions,"Restart after reboot (when supported)","bootStart",false);
+        option(securityOptions,"Automatic service recovery (when supported)","serviceRecovery",false);
+        option(securityOptions,"Restart after reboot (root audio / Android 11–13; otherwise reminder)","bootStart",false);
         option(securityOptions,"Root firewall — block Internet for Gateway UID","rootFirewall",false);
         button(securityOptions,"Remove Gateway firewall rules",this::removeFirewall,false);
         label(securityOptions,"Stop Gateway before changing options. Root firewall is experimental; if interrupted, rules may remain until removed or rebooted.",12,MUTED,false);
@@ -139,7 +139,7 @@ public final class MainActivity extends Activity {
     private void removeFirewall(){
         if(isActive())return;
         new AlertDialog.Builder(this).setTitle("Remove Gateway root firewall?").setMessage("Remove only Gateway UID firewall rules and disable this option. Requires root.").setNegativeButton("Cancel",null).setPositiveButton("Remove",(d,w)->{
-            working=true;updateStatus();io.execute(()->{try{new RootLanFirewall().remove();vault.prefs.edit().putBoolean("rootFirewall",false).commit();GatewayService.securityStatus="Root firewall removed";main.post(()->{toast("Gateway firewall removed");if(!destroyed)recreate();});}catch(Exception e){main.post(()->toast("Firewall removal failed; check Magisk permission or reboot"));}finally{main.post(()->{working=false;if(!destroyed)updateStatus();});}});
+            working=true;updateStatus();io.execute(()->{try{new RootLanFirewall().remove();vault.prefs.edit().putBoolean("rootFirewall",false).putBoolean("rootFirewallDirty",false).commit();GatewayService.securityStatus="Root firewall removed";main.post(()->{toast("Gateway firewall removed");if(!destroyed)recreate();});}catch(Exception e){main.post(()->toast("Firewall removal failed; check Magisk permission or reboot"));}finally{main.post(()->{working=false;if(!destroyed)updateStatus();});}});
         }).show();
     }
     private int dp(float n){return Math.round(getResources().getDisplayMetrics().density*n);}

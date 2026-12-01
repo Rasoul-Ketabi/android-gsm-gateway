@@ -24,6 +24,16 @@ final class RootLanFirewall {
         String v4=cmd("iptables"),v6=cmd("ip6tables");
         String s="set -e; "+v4+"-C OUTPUT "+jump()+"; "+v6+"-C OUTPUT "+jump()+"; "+v4+"-C "+chain+" -j REJECT; "+v6+"-C "+chain+" -j REJECT; ";
         if(p!=null)s+=v4+"-C "+chain+" -o "+p.iface+" -d "+p.cidr+" -j RETURN; "+v4+"-C "+chain+" -o "+p.iface+" -d 224.0.0.251/32 -p udp --dport 5353 -j RETURN; ";
+        // Detect extra chain rules and a preceding OUTPUT bypass. No claim that a privileged attacker cannot change rules later.
+        s+="test \"$("+v4+"-S "+chain+" | grep -c '^-A ')\" = \""+(p==null?1:3)+"\"; ";
+        s+="test \"$("+v6+"-S "+chain+" | grep -c '^-A ')\" = \"1\"; ";
+        for(String tool:new String[]{"iptables","ip6tables"})s+=cmd(tool)+"-S OUTPUT | grep '^-A OUTPUT ' | head -n 1 | grep -q ' -j "+chain+"
+    }
+    synchronized void remove()throws Exception{
+        String s="set -e; ";for(String tool:new String[]{"iptables","ip6tables"}){String c=cmd(tool);s+=delete(c,jump())+delete(c,temp())+"if "+c+"-S "+chain+" >/dev/null 2>&1; then "+c+"-F "+chain+"; "+c+"-X "+chain+"; fi; ";}run(s+"true");
+    }
+}
+; ";
         run(s+"true");
     }
     synchronized void remove()throws Exception{
