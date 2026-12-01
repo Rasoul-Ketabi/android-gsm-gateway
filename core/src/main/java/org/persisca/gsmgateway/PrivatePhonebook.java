@@ -97,7 +97,7 @@ final class PrivatePhonebook {
             if(matches.size()>1){result.skipped++;continue;} // ambiguous ownership: never merge two existing people
             if(matches.isEmpty()){
                 if(a.length()>=MAX_CONTACTS)throw new IllegalStateException("Phonebook full");
-                JSONObject info=new JSONObject();addNumbers(info,c.numbers);
+                JSONObject info=new JSONObject().put("$firstname",c.name);addNumbers(info,c.numbers);
                 JSONObject o=obj("aid",UUID.randomUUID().toString(),"phonebook","Personal","display_name",c.name,"user",user,"shared",false,"info",info);
                 if(!c.source.isEmpty()){o.put("source_key",c.source);bySource.put(c.source,o);}
                 a.put(o);for(String n:c.numbers)byNumber.computeIfAbsent(n,k->new LinkedHashSet<>()).add(o);result.added++;continue;
@@ -106,7 +106,7 @@ final class PrivatePhonebook {
             JSONObject o=matches.iterator().next(),info=o.getJSONObject("info");int before=numbers(info).size();
             addNumbers(info,c.numbers);
             boolean more=numbers(info).size()>before,renamed=own==o&&!c.name.equals(o.getString("display_name"));
-            if(renamed)o.put("display_name",c.name);
+            if(renamed){o.put("display_name",c.name);info.put("$firstname",c.name);info.remove("$lastname");}
             for(String n:numbers(info))byNumber.computeIfAbsent(n,k->new LinkedHashSet<>()).add(o);
             if(more)result.merged++;else if(renamed)result.updated++;else result.skipped++;
         }
@@ -121,6 +121,7 @@ final class PrivatePhonebook {
         for(int i=0;i<a.length();i++){JSONObject o=a.getJSONObject(i);if(o==old)continue;for(String n:numbers(o.getJSONObject("info")))if(incoming.contains(n))throw new IllegalArgumentException("Number belongs to another contact");}
         JSONObject info=new JSONObject();
         if(old!=null){JSONObject prior=old.getJSONObject("info");for(Iterator<String> it=prior.keys();it.hasNext();){String k=it.next();if(!phoneField(k))info.put(k,prior.getString(k));}}
+        info.put("$firstname",contact.name);info.remove("$lastname");
         addNumbers(info,contact.numbers);
         if(old==null){a.put(obj("aid",UUID.randomUUID().toString(),"phonebook","Personal","display_name",contact.name,"user",user,"shared",false,"info",info));}
         else{old.put("display_name",contact.name).put("info",info);old.remove("source_key");}

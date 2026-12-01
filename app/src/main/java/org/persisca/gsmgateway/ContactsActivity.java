@@ -92,7 +92,7 @@ public final class ContactsActivity extends Activity {
     private void toast(String text){if(!dead)Toast.makeText(this,text,Toast.LENGTH_LONG).show();}
     private void task(Work w){
         if(busy||dead)return;busy=true;enabled(controls,false);
-        io.execute(()->{try{w.run();}catch(Exception e){GatewayLog.add(this,"Contact operation unavailable: "+e.getClass().getSimpleName());main.post(()->toast("Contact operation failed. Check permission, file format or capacity."));}finally{main.post(()->{if(dead)return;busy=false;enabled(controls,book!=null);previous.setEnabled(book!=null&&offset>0);next.setEnabled(book!=null&&hasNext);if(book==null&&summary.getText().toString().startsWith("Opening"))summary.setText("Phonebook unavailable. Check Gateway setup and pair first.");if(refreshRequested){refreshRequested=false;loadPage();}});}});
+        io.execute(()->{try{if(scope!=null&&!tenant.equals(scope.lastTenant()))throw new SecurityException("Paired account changed");w.run();}catch(Exception e){GatewayLog.add(this,"Contact operation unavailable: "+e.getClass().getSimpleName());main.post(()->toast("Contact operation failed. Check permission, file format or capacity."));}finally{main.post(()->{if(dead)return;busy=false;enabled(controls,book!=null);previous.setEnabled(book!=null&&offset>0);next.setEnabled(book!=null&&hasNext);if(book==null&&summary.getText().toString().startsWith("Opening"))summary.setText("Phonebook unavailable. Check Gateway setup and pair first.");if(refreshRequested){refreshRequested=false;loadPage();}});}});
     }
     private void changed(){GatewayService.phonebookChanged();main.post(()->{if(!dead){offset=0;refreshRequested=true;if(!busy){refreshRequested=false;loadPage();}}});}
     private void loadPage(){

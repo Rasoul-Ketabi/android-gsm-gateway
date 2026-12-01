@@ -21,7 +21,7 @@ public final class GatewayService extends Service {
     private final ExecutorService io=Executors.newSingleThreadExecutor();
     private volatile boolean ending,busy;
     private GatewayConfig cfg;private PalProbe.Identity identity;
-    private ContactAutoSync contactsSync;
+    private volatile ContactAutoSync contactsSync;
     private volatile PalProbe pal;private LpcServer lpc;private JmDNS mdns;private WifiManager.MulticastLock multicast;private PowerManager.WakeLock wake;
     private InetAddress bound;private android.net.Network boundWifi;private boolean boundHotspot;private long boundAt;private boolean reachabilityReported;private CellularController cellular;
     private final Runnable tick=new Runnable(){public void run(){if(ending)return;if(!busy){busy=true;io.execute(()->{try{reconcile();}catch(Exception e){log("Network/listener error: "+e.getClass().getSimpleName());state("Waiting for LAN / retrying");}finally{busy=false;}});}main.postDelayed(this,4000);}};
