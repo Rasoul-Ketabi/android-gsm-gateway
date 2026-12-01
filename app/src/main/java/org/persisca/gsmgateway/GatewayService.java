@@ -22,7 +22,7 @@ public final class GatewayService extends Service {
     private volatile boolean ending,busy;
     private GatewayConfig cfg;private PalProbe.Identity identity;
     private volatile PalProbe pal;private LpcServer lpc;private JmDNS mdns;private WifiManager.MulticastLock multicast;private PowerManager.WakeLock wake;
-    private InetAddress bound;private android.net.Network boundWifi;private boolean boundHotspot;private CellularController cellular;
+    private InetAddress bound;private android.net.Network boundWifi;private boolean boundHotspot;private long boundAt;private boolean reachabilityReported;private CellularController cellular;
     private final Runnable tick=new Runnable(){public void run(){if(ending)return;if(!busy){busy=true;io.execute(()->{try{reconcile();}catch(Exception e){log("Network/listener error: "+e.getClass().getSimpleName());state("Waiting for LAN / retrying");}finally{busy=false;}});}main.postDelayed(this,4000);}};
     @Override public IBinder onBind(Intent i){return null;}
     @Override public void onCreate(){super.onCreate();current=this;cellular=new CellularController(this,this::log);}
@@ -74,6 +74,10 @@ public final class GatewayService extends Service {
         boolean hotspot=LanSelector.isSoftAp(this,a);
         if(Objects.equals(a,bound)&&Objects.equals(wifiNetwork,boundWifi)&&hotspot==boundHotspot&&pal!=null&&!pal.listenerFailed()){
             registered=pal.hasMainRegistration();smsConnected=pal.smsConnected();lpcConnected=pal.lpcConnected();
+            if(!reachabilityReported&&android.os.SystemClock.elapsedRealtime()-boundAt>=20000){
+                reachabilityReported=true;
+                log("LAN reachability snapshot: PAL reached="+pal.palReached()+" SIP registered="+registered+" LPC connected="+lpcConnected+" UC ready="+smsConnected);
+            }
             if(cfg.host.endsWith(".local")&&(mdns==null||!mdns.getHostName().equalsIgnoreCase(cfg.host+".")))advertise(a);
             return;
         }
@@ -89,8 +93,15 @@ public final class GatewayService extends Service {
             nextPal.configureMedia(()->new RtcLab(getApplicationContext(),this::log,cfg.source,cfg.rate).onLan(a,hotspot));
             if(cfg.cellular)nextPal.configureGsm(cellular,()->new RtcLab(getApplicationContext(),this::log,cfg.source,cfg.rate,true,cfg.backend!=0,cfg.backend==2).onLan(a,hotspot));
             log("LAN media mode="+(hotspot?"SoftAP interface":"standard")+"; configured Wi-Fi count="+cfg.wifi.split(",").length);
+            if(!hotspot)try{
+                WifiManager wm=getApplicationContext().getSystemService(WifiManager.class);
+                String current=wm==null?"":wm.getConnectionInfo().getSSID();
+                if(current!=null&&current.length()>=2&&current.startsWith("\"")&&current.endsWith("\""))current=current.substring(1,current.length()-1);
+                int slot=Arrays.asList(cfg.wifi.split(",")).indexOf(current);
+                log("LAN configured Wi-Fi match="+(slot>=0?Integer.toString(slot+1):"unknown/unmatched"));
+            }catch(Exception e){log("LAN configured Wi-Fi match unavailable");}
             if(ending){nextLpc.close();nextPal.shutdownMedia();return;}
-            lpc=nextLpc;pal=nextPal;bound=a;boundWifi=wifiNetwork;boundHotspot=hotspot;address=a.getHostAddress();registered=false;
+            lpc=nextLpc;pal=nextPal;bound=a;boundWifi=wifiNetwork;boundHotspot=hotspot;boundAt=android.os.SystemClock.elapsedRealtime();reachabilityReported=false;address=a.getHostAddress();registered=false;
             nextLpc.start();nextPal.start();final PalProbe active=nextPal;
             mainSync(()->{if(!ending&&cfg.cellular)cellular.enable(active);});
             if(cfg.host.endsWith(".local"))advertise(a);else state("Listening on local network");

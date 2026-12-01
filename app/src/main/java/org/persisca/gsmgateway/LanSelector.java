@@ -25,11 +25,21 @@ final class LanSelector {
     static InetAddress choose(Context c,GatewayConfig cfg)throws Exception{
         if(!cfg.automatic){if(!cfg.ip.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}"))throw new IllegalArgumentException("Numeric IPv4 required");InetAddress a=InetAddress.getByName(cfg.ip);if(!usable(a))throw new IllegalArgumentException("Private LAN IPv4 required");return a;}
         ConnectivityManager cm=c.getSystemService(ConnectivityManager.class);
-        // Prefer a real Wi-Fi link even if mobile data is the default internet route.
-        if(cm!=null)for(Network n:cm.getAllNetworks()){
-            NetworkCapabilities caps=cm.getNetworkCapabilities(n);LinkProperties lp=cm.getLinkProperties(n);
-            if(caps==null||lp==null||caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)||!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))continue;
-            for(LinkAddress la:lp.getLinkAddresses())if(usable(la.getAddress()))return la.getAddress();
+        // Prefer the active Wi-Fi Network if Android exposes multiple Wi-Fi links.
+        // Never use mobile or VPN as the Gateway LAN.
+        if(cm!=null){
+            Network active=cm.getActiveNetwork();
+            LinkedHashSet<InetAddress> wifi=new LinkedHashSet<>();
+            for(Network n:cm.getAllNetworks()){
+                NetworkCapabilities caps=cm.getNetworkCapabilities(n);LinkProperties lp=cm.getLinkProperties(n);
+                if(caps==null||lp==null||caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)||!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))continue;
+                for(LinkAddress la:lp.getLinkAddresses())if(usable(la.getAddress())){
+                    if(n.equals(active))return la.getAddress();
+                    wifi.add(la.getAddress());
+                }
+            }
+            if(wifi.size()==1)return wifi.iterator().next();
+            if(wifi.size()>1)return null; // ambiguous, require explicit LAN address
         }
         // Hotspot AP is not necessarily a ConnectivityManager Network on Android 11.
         // Never select cellular/VPN interfaces merely because they have a private address.

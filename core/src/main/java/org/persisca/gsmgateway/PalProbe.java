@@ -31,7 +31,8 @@ public final class PalProbe extends WebSocketServer {
     private UcSmsServer uc;private SmsChat sms;private boolean smsPreview;
     private PrivatePhonebook phonebook;
     void configurePhonebook(PrivatePhonebook value){phonebook=value;if(uc!=null)uc.configurePhonebook(value);}
-    private String advertisedHost="";private volatile boolean listenerFailed;
+    private String advertisedHost="";private volatile boolean listenerFailed,palReached;
+    boolean palReached(){return palReached;}
     public boolean listenerFailed(){return listenerFailed;}
     public void configureSms(SmsChat backend,boolean preview){sms=backend;smsPreview=preview;uc=new UcSmsServer(user,password,backend,log);uc.configurePhonebook(phonebook);}
     public boolean smsConnected(){return uc!=null&&uc.connected();}
@@ -90,7 +91,7 @@ public final class PalProbe extends WebSocketServer {
             try{Map<String,String> q=query(h.getResourceDescriptor());if(!"sip".equals(c.getProtocol().getProvidedProtocol())){log.accept("SIP auth rejected: subprotocol");c.close(1008,"SIP authentication failed");}else if(!sip.open(c,q.get("Authorization"),q.get("phoneid")))c.close(1008,"SIP authentication failed");}catch(Exception e){c.close(1008,"Invalid SIP connection");}return;
         }
         if(!"/pbx/ws".equals(path)){c.close(1008,"Unsupported path");return;}
-        log.accept("PAL/PBX WebSocket opened");
+        palReached=true;log.accept("PAL/PBX WebSocket opened");
         if(sessions.size()+challenges.size()>=8){log.accept("PAL transport limit");c.close(1013,"Busy");return;}
         try{
             Map<String,String> q=query(h.getResourceDescriptor());String tenant=q.getOrDefault("tenant","");
@@ -157,6 +158,7 @@ public final class PalProbe extends WebSocketServer {
         String command=p.optString("command");
         if("remove".equals(command)){if(local&&lpc!=null)lpc.revoke(phone,token);return true;}
         if(!"set".equals(command)||!local||lpc==null||ssid.isEmpty())throw new UnsupportedOperationException();
+        log.accept("PAL LPC registration requested; Wi-Fi count="+ssid.split(",").length);
         if(voip.isEmpty()||voip.length()>512||app.isEmpty()||app.length()>128)throw new IllegalArgumentException();
         lpc.authorize(phone,token,voip,app);return true;
     }

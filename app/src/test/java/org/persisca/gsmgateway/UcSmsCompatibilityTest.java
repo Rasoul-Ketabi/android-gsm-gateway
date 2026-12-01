@@ -40,17 +40,19 @@ public class UcSmsCompatibilityTest {
         u.open(other.socket,url);u.close(other.socket);
         u.open(auth.socket,url+"&password="+md5("1001:"+nonce+":"+md5("password-1234")));
         assertFalse(auth.closed);assertTrue(auth.last().getJSONObject("params").getBoolean("result"));
-        rpc(u,auth,1,"GetProperties",new JSONObject());assertEquals(3,auth.result(1).getJSONObject("buddylist").getJSONArray("user").length());
+        rpc(u,auth,1,"GetProperties",new JSONObject());assertEquals(3,auth.result(1).getJSONObject("buddylist").getJSONArray("user").length());assertEquals("You",auth.result(1).getJSONObject("profile").getString("name"));
         rpc(u,auth,2,"GetAllUsers",new JSONObject());assertEquals(3,auth.result(2).getJSONArray("user").length());
         rpc(u,auth,3,"SubscribeStatus",new JSONObject());rpc(u,auth,4,"GetUnreadText",new JSONObject());
-        JSONArray a=auth.result(4).getJSONArray("message");assertEquals("09123456789",a.getJSONObject(0).getJSONObject("sender").getString("user_id"));assertNotEquals(a.getJSONObject(0).getJSONObject("sender").getString("user_id"),a.getJSONObject(1).getJSONObject("sender").getString("user_id"));
+        JSONArray a=auth.result(4).getJSONArray("message");assertEquals("+989123456789",a.getJSONObject(0).getJSONObject("sender").getString("user_id"));assertNotEquals(a.getJSONObject(0).getJSONObject("sender").getString("user_id"),a.getJSONObject(1).getJSONObject("sender").getString("user_id"));
         rpc(u,auth,5,"SearchTexts",new JSONObject().put("user_id",SmsProtocol.thread("09123456789")));assertEquals(SmsProtocol.thread("09123456789"),auth.result(5).getJSONObject("senders").getJSONObject("sms").getString("user_id"));
         JSONObject target=new JSONObject().put("tenant","test").put("user_id","09123456789");
         rpc(u,auth,6,"SendText",new JSONObject().put("target",new JSONArray().put(target)).put("ctype",1).put("text","سلام"));
-        assertEquals("09123456789",auth.result(6).getJSONArray("topic_ids").getJSONObject(0).getString("topic_id"));
+        assertEquals("+989123456789",auth.result(6).getJSONArray("topic_ids").getJSONObject(0).getString("topic_id"));
         rpc(u,auth,7,"SearchTexts",new JSONObject().put("user_id","09123456789"));
         assertEquals("09123456789",auth.result(7).getJSONObject("senders").getJSONObject("sms").getString("user_id"));
         assertEquals(SmsProtocol.thread("09123456789"),db.sentPeer);assertEquals("سلام",db.sentText);assertEquals(3,auth.result(6).getInt("action_id"));
+        rpc(u,auth,8,"SearchTexts",new JSONObject().put("user_id","sms-num-09123456789"));
+        assertEquals("sms-num-09123456789",auth.result(8).getJSONObject("senders").getJSONObject("sms").getString("user_id"));
         Peer replay=new Peer();u.open(replay.socket,url+"&password="+md5("1001:"+nonce+":"+md5("password-1234")));assertTrue(replay.closed);u.shutdown();
     }
     @Test public void sendBeforeSubscribeIsDeniedWithSafeReason()throws Exception{
@@ -65,6 +67,6 @@ public class UcSmsCompatibilityTest {
         assertTrue(events.contains("UC RPC denied: SendText reason=chat-not-ready"));
         u.shutdown();
     }
-    @Test public void addressesAndReplies(){assertEquals("09123456789",SmsProtocol.peerAddress(SmsProtocol.thread("۰۹۱۲۳۴۵۶۷۸۹")));assertEquals("+989123456789",SmsProtocol.peerAddress(SmsProtocol.thread("00989123456789")));assertEquals("Bank",SmsProtocol.peerAddress(SmsProtocol.thread("Bank")));assertEquals("سلام & test",SmsProtocol.direct("09123456789","سلام &amp; test").text);}
+    @Test public void addressesAndReplies(){assertEquals("+989123456789",SmsProtocol.peerAddress(SmsProtocol.thread("۰۹۱۲۳۴۵۶۷۸۹")));assertEquals("+989123456789",SmsProtocol.peerAddress(SmsProtocol.thread("00989123456789")));assertEquals("Bank",SmsProtocol.peerAddress(SmsProtocol.thread("Bank")));assertEquals("سلام & test",SmsProtocol.direct("09123456789","سلام &amp; test").text);}
     @Test(expected=IllegalArgumentException.class) public void bankNotSmsDestination(){SmsProtocol.direct("Bank","hello");}
 }
