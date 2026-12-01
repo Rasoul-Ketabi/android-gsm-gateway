@@ -9,8 +9,10 @@ import org.json.*;
 final class ContactTransfer {
     static final int MAX_FILE=16_000_000;
     static final class Contact{
-        final String name,source;final List<String> numbers;
-        Contact(String name,Collection<String> raw,String source){
+        final String name,source;final List<String> numbers;final String photo;
+        Contact(String name,Collection<String> raw,String source){this(name,raw,source,"");}
+        Contact(String name,Collection<String> raw,String source,String photo){
+            this.photo=photo!=null&&photo.length()<=11000&&photo.matches("[A-Za-z0-9+/=]*")?photo:"";
             LinkedHashSet<String> unique=new LinkedHashSet<>();
             for(String s:raw){String n=SmsProtocol.identity(s);if(n.matches("\\+?[0-9]{7,15}"))unique.add(n);}
             if(unique.size()>103)throw new IllegalArgumentException("Too many phone numbers");

@@ -23,7 +23,7 @@ public final class ContactsActivity extends Activity {
     private final ExecutorService io=Executors.newSingleThreadExecutor();
     private final Handler main=new Handler(Looper.getMainLooper());
     private LinearLayout controls,results;private TextView summary,pageLabel;
-    private EditText search;private CheckBox sync,merge;private Button previous,next;
+    private EditText search;private CheckBox sync,merge,photos;private Button previous,next;
     private PhonebookVault scope;private PrivatePhonebook book;private String tenant;private boolean busy,dead,hydrating,refreshRequested,hasNext;
     private int offset;private String query="";
     interface Work{void run()throws Exception;}
@@ -39,7 +39,9 @@ public final class ContactsActivity extends Activity {
         label(controls,"Import & backup",18,INK,true);
         label(controls,"Names and valid telephone numbers only. Your original phone contacts will not be modified.",13,MUTED,false);
         merge=new CheckBox(this);merge.setText("Merge missing numbers into matching contacts");merge.setTextColor(INK);merge.setChecked(true);controls.addView(merge);
+        photos=new CheckBox(this);photos.setText("Include Android contact photos (optional)");photos.setTextColor(INK);controls.addView(photos);
         button(controls,"Import Android contacts",this::askAndroid,true);
+        button(controls,"Remove imported photos",()->new AlertDialog.Builder(this).setTitle("Remove imported contact photos?").setMessage("Remove private Gateway thumbnails only. Original contacts and messages are unchanged. iPhone image caches may retain previous images.").setNegativeButton("Cancel",null).setPositiveButton("Remove",(d,w)->task(()->{int n=book.clearPhotos(tenant);changed();main.post(()->toast(n+" photos removed"));})).show(),false);
         button(controls,"Import VCF / vCard file",()->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE),IMPORT),false);
         button(controls,"Export contacts (.vcf)",this::chooseExport,false);
         sync=new CheckBox(this);sync.setText("Automatic Android contact sync");sync.setTextColor(INK);controls.addView(sync);
@@ -119,13 +121,13 @@ public final class ContactsActivity extends Activity {
     }
     private void askAndroid(){
         new AlertDialog.Builder(this).setTitle("Import Android contacts?")
-            .setMessage("Copy names and phone numbers into the private Gateway phonebook, accessible by your paired iPhone. No original contacts will be modified.")
+            .setMessage("Copy names and phone numbers, and photos if selected, into the private Gateway phonebook, accessible by your paired iPhone. No original contacts will be modified.")
             .setNegativeButton("Cancel",null).setPositiveButton("Continue",(d,w)->{if(!AndroidContacts.allowed(this))requestPermissions(new String[]{android.Manifest.permission.READ_CONTACTS},PERMISSION);else importAndroid();}).show();
     }
-    private void importAndroid(){boolean mergeValue=merge.isChecked();task(()->importList(AndroidContacts.read(this),mergeValue));}
+    private void importAndroid(){boolean mergeValue=merge.isChecked(),includePhotos=photos.isChecked();task(()->importList(AndroidContacts.read(this,includePhotos),mergeValue));}
     private void importList(List<ContactTransfer.Contact> data,boolean mergeValue)throws Exception{
         PrivatePhonebook.ImportResult r=book.importContacts(tenant,data,mergeValue);
-        main.post(()->toast("Added "+r.added+" · Merged "+r.merged+" · Updated "+r.updated+" · Skipped "+r.skipped));
+        main.post(()->toast("Added "+r.added+" · Merged "+r.merged+" · Updated "+r.updated+" · Skipped "+r.skipped+" · Photos "+r.photos+" · Photo storage skips "+r.photosSkipped));
         changed();
     }
     private void chooseExport(){

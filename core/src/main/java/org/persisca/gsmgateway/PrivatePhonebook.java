@@ -10,16 +10,16 @@ final class PrivatePhonebook {
     private final Storage storage;
     PrivatePhonebook(String user,Storage storage){this.user=user;this.storage=storage;}
     static final int MAX_CONTACTS=10000,MAX_BYTES=16_000_000;
-    private String cachedTenant;private JSONArray cached;private Map<String,String> cachedNames;
+    private String cachedTenant;private JSONArray cached;private Map<String,String> cachedNames,cachedPhotos;
     private JSONArray load(String tenant)throws Exception{
-        if(cached==null||!tenant.equals(cachedTenant)){cached=new JSONArray(storage.load(tenant));cachedTenant=tenant;cachedNames=null;}
+        if(cached==null||!tenant.equals(cachedTenant)){cached=new JSONArray(storage.load(tenant));cachedTenant=tenant;cachedNames=null;cachedPhotos=null;}
         return cached;
     }
     private JSONArray copy(String tenant)throws Exception{return new JSONArray(load(tenant).toString());}
     private void save(String tenant,JSONArray a)throws Exception{
         if(a.length()>MAX_CONTACTS)throw new IllegalStateException("Phonebook full");
         String data=a.toString();if(data.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>MAX_BYTES)throw new IllegalStateException("Phonebook full");
-        storage.save(tenant,data);cached=a;cachedTenant=tenant;cachedNames=null;
+        storage.save(tenant,data);cached=a;cachedTenant=tenant;cachedNames=null;cachedPhotos=null;
     }
     static boolean phoneField(String k){return Arrays.asList(PHONE_FIELDS).contains(k)||k.matches("\\$tel_extra_[0-9]{1,3}");}
     static List<String> numbers(JSONObject info){
@@ -50,6 +50,15 @@ final class PrivatePhonebook {
             for(String n:numbers(info))out.putIfAbsent(n,name);
         }cachedNames=Collections.unmodifiableMap(out);return cachedNames;
     }
+    synchronized String photo(String tenant,String number)throws Exception{
+        JSONArray a=load(tenant);
+        if(cachedPhotos==null){Map<String,String> out=new HashMap<>();for(int i=0;i<a.length();i++){JSONObject o=a.getJSONObject(i);String photo=o.optString("avatar_photo","");for(String n:numbers(o.getJSONObject("info")))out.putIfAbsent(n,photo);}cachedPhotos=out;}
+        return cachedPhotos.getOrDefault(SmsProtocol.identity(number),"");
+    }
+    synchronized int clearPhotos(String tenant)throws Exception{
+        JSONArray a=copy(tenant);int n=0;for(int i=0;i<a.length();i++)if(a.getJSONObject(i).remove("avatar_photo")!=null)n++;
+        if(n>0)save(tenant,a);return n;
+    }
     synchronized JSONArray list(String tenant,JSONObject p)throws Exception{
         JSONArray a=load(tenant),out=new JSONArray();String search=text(p.optString("search_text",""),100).toLowerCase(Locale.ROOT),book=text(p.optString("phonebook",""),100);
         int offset=Math.max(0,p.optInt("offset",0)),limit=Math.max(1,Math.min(50,p.optInt("limit",20))),seen=0;
@@ -65,7 +74,7 @@ final class PrivatePhonebook {
     synchronized JSONObject get(String tenant,JSONObject p)throws Exception{
         JSONObject o=find(load(tenant),p.optString("aid",""));if(o==null)throw new IllegalArgumentException("Unknown contact");return publicContact(o);
     }
-    private static JSONObject publicContact(JSONObject o)throws JSONException{JSONObject p=new JSONObject(o.toString());p.remove("source_key");return p;}
+    private static JSONObject publicContact(JSONObject o)throws JSONException{JSONObject p=new JSONObject(o.toString());p.remove("source_key");p.remove("avatar_photo");return p;}
     synchronized JSONObject set(String tenant,JSONObject p)throws Exception{
         if(!"false".equalsIgnoreCase(p.optString("shared","false")))throw new SecurityException("Private only");
         JSONArray a=copy(tenant);String id=p.isNull("aid")?"":text(p.optString("aid",""),64);
@@ -81,14 +90,16 @@ final class PrivatePhonebook {
         if(old!=null){JSONObject prior=old.getJSONObject("info");for(Iterator<String> it=prior.keys();it.hasNext();){String k=it.next();if(k.startsWith("$tel_extra_")&&!info.has(k))info.put(k,prior.getString(k));}}
         if(info.length()>128)throw new IllegalArgumentException("Too many contact fields");
         JSONObject o=obj("aid",id,"phonebook",book,"display_name",name,"user",user,"shared",false,"info",info);
+        if(old!=null&&old.has("avatar_photo"))o.put("avatar_photo",old.getString("avatar_photo"));
         if(old==null)a.put(o);else for(int i=0;i<a.length();i++)if(id.equals(a.getJSONObject(i).getString("aid"))){a.put(i,o);break;}
         save(tenant,a);return publicContact(o);
     }
-    static final class ImportResult{int added,merged,skipped,updated;boolean changed(){return added+merged+updated>0;}}
+    static final class ImportResult{int added,merged,skipped,updated,photos,photosSkipped;boolean changed(){return added+merged+updated+photos>0;}}
     synchronized ImportResult importContacts(String tenant,List<ContactTransfer.Contact> contacts,boolean merge)throws Exception{
         JSONArray a=copy(tenant);Map<String,Set<JSONObject>> byNumber=new HashMap<>();Map<String,JSONObject> bySource=new HashMap<>();
         for(int i=0;i<a.length();i++){JSONObject o=a.getJSONObject(i);for(String n:numbers(o.getJSONObject("info")))byNumber.computeIfAbsent(n,k->new LinkedHashSet<>()).add(o);String k=o.optString("source_key");if(!k.isEmpty())bySource.put(k,o);}
-        ImportResult result=new ImportResult();
+        ImportResult result=new ImportResult();int photoBytes=0;
+        for(int i=0;i<a.length();i++)photoBytes+=a.getJSONObject(i).optString("avatar_photo","").length();
         for(ContactTransfer.Contact c:contacts){
             if(c.numbers.isEmpty()){result.skipped++;continue;}
             LinkedHashSet<JSONObject> matches=new LinkedHashSet<>();for(String n:c.numbers)if(byNumber.containsKey(n))matches.addAll(byNumber.get(n));
@@ -100,6 +111,7 @@ final class PrivatePhonebook {
                 JSONObject info=new JSONObject().put("$firstname",c.name);addNumbers(info,c.numbers);
                 JSONObject o=obj("aid",UUID.randomUUID().toString(),"phonebook","Personal","display_name",c.name,"user",user,"shared",false,"info",info);
                 if(!c.source.isEmpty()){o.put("source_key",c.source);bySource.put(c.source,o);}
+                if(!c.photo.isEmpty()){if(photoBytes+c.photo.length()<=2_000_000){o.put("avatar_photo",c.photo);photoBytes+=c.photo.length();result.photos++;}else result.photosSkipped++;}
                 a.put(o);for(String n:c.numbers)byNumber.computeIfAbsent(n,k->new LinkedHashSet<>()).add(o);result.added++;continue;
             }
             if(!merge){result.skipped++;continue;}
@@ -108,7 +120,13 @@ final class PrivatePhonebook {
             boolean more=numbers(info).size()>before,renamed=own==o&&!c.name.equals(o.getString("display_name"));
             if(renamed){o.put("display_name",c.name);info.put("$firstname",c.name);info.remove("$lastname");}
             for(String n:numbers(info))byNumber.computeIfAbsent(n,k->new LinkedHashSet<>()).add(o);
-            if(more)result.merged++;else if(renamed)result.updated++;else result.skipped++;
+            boolean photoChanged=false;
+            String prior=o.optString("avatar_photo","");
+            if(!c.photo.isEmpty()&&!c.photo.equals(prior)&&(prior.isEmpty()||own==o)){
+                int size=photoBytes-prior.length()+c.photo.length();
+                if(size<=2_000_000){o.put("avatar_photo",c.photo);photoBytes=size;result.photos++;photoChanged=true;}else result.photosSkipped++;
+            }
+            if(more)result.merged++;else if(renamed||photoChanged)result.updated++;else result.skipped++;
         }
         if(result.changed())save(tenant,a);return result;
     }
