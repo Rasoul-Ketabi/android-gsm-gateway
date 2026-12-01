@@ -54,7 +54,7 @@ public final class PalProbe extends WebSocketServer {
                     if(!lpc.sendSmsNotice(user,tenant,m.id,SmsProtocol.wirePeer(m.peer),ContactIdentity.smsNoticeName(identities,tenant,SmsProtocol.peerAddress(m.peer),smsPreview),advertisedHost.isEmpty()?getAddress().getAddress().getHostAddress():advertisedHost,getPort(),smsPreview?m.text:"New SIM SMS — open Messages"))return false;
                     // Do not also deliver RecvText through a suspended socket.
                     // On next foreground sign-in GetUnreadText retrieves the stored message.
-                    uc.retireStale(tenant);
+                    try{uc.retireStale(tenant);}catch(Exception e){log.accept("UC stale session cleanup unavailable");}
                     return true;
                 }catch(Exception e){log.accept("LPC SMS notification unavailable");return false;}
             });

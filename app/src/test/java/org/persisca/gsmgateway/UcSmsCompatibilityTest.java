@@ -111,6 +111,27 @@ public class UcSmsCompatibilityTest {
         assertTrue(events.contains("UC RPC denied: SendText reason=chat-not-ready"));
         u.shutdown();
     }
+    @Test public void staleUcIsRetiredAndUnreadHistorySurvives()throws Exception{
+        Fake db=new Fake();java.util.concurrent.atomic.AtomicLong clock=new java.util.concurrent.atomic.AtomicLong(1000);
+        UcSmsServer u=new UcSmsServer("1001","password-1234".getBytes(StandardCharsets.UTF_8),db,s->{},clock::get);
+        Peer challenge=new Peer(),auth=new Peer();String url="/uc/wssep?tenant=test&user=1001";
+        u.open(challenge.socket,url);String nonce=challenge.last().getJSONObject("params").getString("nonce");u.close(challenge.socket);
+        u.open(auth.socket,url+"&password="+md5("1001:"+nonce+":"+md5("password-1234")));
+        assertFalse(u.fresh("test"));
+        rpc(u,auth,1,"SubscribeStatus",new JSONObject());assertTrue(u.fresh("test"));assertFalse(u.fresh("other"));
+        clock.addAndGet(SmsNotificationRouter.UC_FRESH_MS+1);
+        assertFalse(u.fresh("test"));assertTrue(auth.socket.isOpen());
+        rpc(u,auth,2,"keepalive",new JSONObject());assertTrue(u.fresh("test"));
+        SmsChat.Message row=db.unread().get(0);
+        assertFalse(u.publish(row,"other"));assertTrue(u.publish(row,"test"));
+        assertEquals("RecvText",auth.last().getString("method"));assertEquals(row.id,auth.last().getJSONObject("params").getLong("action_id"));
+        clock.addAndGet(SmsNotificationRouter.UC_FRESH_MS+1);u.retireStale("other");assertFalse(auth.closed);
+        u.retireStale("test");assertTrue(auth.closed);assertFalse(u.publish(row,"test"));u.close(auth.socket);
+        Peer ch2=new Peer(),auth2=new Peer();u.open(ch2.socket,url);String n2=ch2.last().getJSONObject("params").getString("nonce");u.close(ch2.socket);
+        u.open(auth2.socket,url+"&password="+md5("1001:"+n2+":"+md5("password-1234")));
+        rpc(u,auth2,3,"SubscribeStatus",new JSONObject());rpc(u,auth2,4,"GetUnreadText",new JSONObject());
+        assertEquals(2,auth2.result(4).getJSONArray("message").length());assertEquals(row.id,auth2.result(4).getJSONArray("message").getJSONObject(0).getLong("action_id"));u.shutdown();
+    }
     @Test public void addressesAndReplies(){assertEquals("+989123456789",SmsProtocol.peerAddress(SmsProtocol.thread("۰۹۱۲۳۴۵۶۷۸۹")));assertEquals("+989123456789",SmsProtocol.peerAddress(SmsProtocol.thread("00989123456789")));assertEquals("Bank",SmsProtocol.peerAddress(SmsProtocol.thread("Bank")));assertEquals("سلام & test",SmsProtocol.direct("09123456789","سلام &amp; test").text);}
     @Test(expected=IllegalArgumentException.class) public void bankNotSmsDestination(){SmsProtocol.direct("Bank","hello");}
 }
