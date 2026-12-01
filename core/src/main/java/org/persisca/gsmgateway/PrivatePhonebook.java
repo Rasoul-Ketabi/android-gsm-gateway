@@ -18,6 +18,21 @@ final class PrivatePhonebook {
         JSONArray a=load(tenant);for(int i=0;i<a.length();i++)names.add(a.getJSONObject(i).getString("phonebook"));
         JSONArray out=new JSONArray();for(String n:names)out.put(obj("phonebook",n,"shared",false,"user",user));return out;
     }
+    private static final String[] PHONE_FIELDS={"$tel_mobile","$tel_home","$tel_work"};
+    private static boolean phoneMatches(String field,String search){
+        String n=SmsProtocol.identity(field),s=SmsProtocol.identity(search);
+        return n.matches("\\+?[0-9]{7,15}")&&n.equals(s);
+    }
+    synchronized Map<String,String> names(String tenant)throws Exception{
+        Map<String,String> out=new LinkedHashMap<>();JSONArray a=load(tenant);
+        for(int i=0;i<a.length();i++){
+            JSONObject o=a.getJSONObject(i),info=o.getJSONObject("info");String name=o.getString("display_name");
+            for(String field:PHONE_FIELDS){
+                String n=SmsProtocol.identity(info.optString(field,""));
+                if(n.matches("\\+?[0-9]{7,15}"))out.putIfAbsent(n,name);
+            }
+        }return out;
+    }
     synchronized JSONArray list(String tenant,JSONObject p)throws Exception{
         JSONArray a=load(tenant),out=new JSONArray();String search=text(p.optString("search_text",""),100).toLowerCase(Locale.ROOT),book=text(p.optString("phonebook",""),100);
         int offset=Math.max(0,p.optInt("offset",0)),limit=Math.max(1,Math.min(50,p.optInt("limit",20))),seen=0;
@@ -25,7 +40,7 @@ final class PrivatePhonebook {
             JSONObject o=a.getJSONObject(i),info=o.getJSONObject("info");
             if(!book.isEmpty()&&!book.equals(o.getString("phonebook")))continue;
             boolean matches=o.getString("display_name").toLowerCase(Locale.ROOT).contains(search);
-            for(Iterator<String> it=info.keys();it.hasNext()&&!matches;)matches=info.optString(it.next()).toLowerCase(Locale.ROOT).contains(search);
+            for(Iterator<String> it=info.keys();it.hasNext()&&!matches;){String field=it.next();String value=info.optString(field);matches=value.toLowerCase(Locale.ROOT).contains(search)||(Arrays.asList(PHONE_FIELDS).contains(field)&&phoneMatches(value,search));}
             if(!matches||seen++<offset)continue;
             out.put(obj("aid",o.getString("aid"),"display_name",o.getString("display_name"),"phonebook",o.getString("phonebook"),"user",user,"shared",false));
         }return out;

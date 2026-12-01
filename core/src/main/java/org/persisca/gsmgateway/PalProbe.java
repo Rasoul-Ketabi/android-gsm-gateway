@@ -30,10 +30,10 @@ public final class PalProbe extends WebSocketServer {
     private final ExecutorService wakeWorker=Executors.newSingleThreadExecutor();
     private UcSmsServer uc;private SmsChat sms;private boolean smsPreview;
     private PrivatePhonebook phonebook;
-    void configurePhonebook(PrivatePhonebook value){phonebook=value;}
+    void configurePhonebook(PrivatePhonebook value){phonebook=value;if(uc!=null)uc.configurePhonebook(value);}
     private String advertisedHost="";private volatile boolean listenerFailed;
     public boolean listenerFailed(){return listenerFailed;}
-    public void configureSms(SmsChat backend,boolean preview){sms=backend;smsPreview=preview;uc=new UcSmsServer(user,password,backend,log);}
+    public void configureSms(SmsChat backend,boolean preview){sms=backend;smsPreview=preview;uc=new UcSmsServer(user,password,backend,log);uc.configurePhonebook(phonebook);}
     public boolean smsConnected(){return uc!=null&&uc.connected();}
     public void smsDirectoryChanged(String peer){if(uc!=null)uc.directoryChanged(peer);}
     public void publishSms(SmsChat.Message m,boolean push){if(uc==null)return;uc.publish(m);if(push&&lpc!=null)try{if(lpc.hasSmsPeer(user,lastTenant)&&sms.bindOwner(lastTenant)&&lpc.sendSmsNotice(user,lastTenant,m.id,SmsProtocol.wirePeer(m.peer),smsPreview?SmsProtocol.peerAddress(m.peer):"SIM SMS",advertisedHost.isEmpty()?getAddress().getAddress().getHostAddress():advertisedHost,getPort(),smsPreview?m.text:"New SIM SMS — open Messages"))log.accept("LPC SMS notification submitted");}catch(Exception e){log.accept("LPC SMS notification unavailable");}}
@@ -126,9 +126,17 @@ public final class PalProbe extends WebSocketServer {
         JSONArray names=p.optJSONArray("property_names"), users=p.optJSONArray("extension");
         if(names==null||users==null||names.length()>40||users.length()>20)throw new IllegalArgumentException();
         JSONArray out=new JSONArray();
+        Map<String,String> contactNames=phonebook==null?Collections.emptyMap():phonebook.names(tenant);
         for(int i=0;i<users.length();i++){
             JSONArray row=new JSONArray();
-            if(!user.equals(users.optString(i))){out.put(row);continue;}
+            if(!user.equals(users.optString(i))){
+                // Only expose display names through the same authenticated private account.
+                String id=users.optString(i),number;
+                try{number=SmsProtocol.peerAddress(SmsProtocol.internalPeer(id));}catch(IllegalArgumentException ex){number=SmsProtocol.identity(id);}
+                String name=contactNames.get(number);
+                if(name==null&&sms!=null&&sms.bindOwner(tenant)&&sms.contacts().containsKey(SmsProtocol.thread(number)))name=number;
+                for(int j=0;j<names.length();j++)row.put("name".equals(names.getString(j))&&name!=null?name:"");
+                out.put(row);continue;}
             for(int j=0;j<names.length();j++){
                 String key=names.getString(j);String val="";
                 if(key.equals("name"))val="GSM Gateway Lab";
@@ -192,8 +200,9 @@ public final class PalProbe extends WebSocketServer {
                             }
                         }
                     }catch(Exception e){log.accept("Phonebook SMS directory sync unavailable");}
+                    if(uc!=null)uc.refreshNames();
                     break;}
-                case "deleteContact":if(phonebook==null)throw new UnsupportedOperationException();result=phonebook.delete(tenant,p);break;
+                case "deleteContact":if(phonebook==null)throw new UnsupportedOperationException();result=phonebook.delete(tenant,p);if(uc!=null)uc.refreshNames();break;
                 case "pnmanage":result=push(p,tenant);break;
                 default:throw new UnsupportedOperationException();
             }

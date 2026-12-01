@@ -34,16 +34,24 @@ final class SmsProtocol {
         String s=raw==null?"":raw.trim();String n=s.replaceAll("[\\s()\\-]","");
         StringBuilder b=new StringBuilder();for(int i=0;i<n.length();i++){char c=n.charAt(i);int d=Character.digit(c,10);b.append(d>=0?(char)('0'+d):c);}
         n=b.toString();if(n.startsWith("00")&&n.substring(2).matches("[1-9][0-9]{6,14}"))n="+"+n.substring(2);
-        // Keep international and national aliases separate unless the device supplies a verified region.
+        // Preserve the parsed address here; Iran-only identity mapping is separate.
         if(n.matches("\\+?[0-9]{1,15}"))return n;
         s=s.replaceAll("[\\p{Cntrl}]","").trim();if(s.isEmpty())return "Unknown";return s.length()>80?s.substring(0,80):s;
     }
-    static String thread(String addr){String a=address(addr);return a.matches("\\+?[0-9]{1,15}")?"sms-num-"+a:"sms-"+Base64.getUrlEncoder().withoutPadding().encodeToString(a.getBytes(java.nio.charset.StandardCharsets.UTF_8));}
+    // Full-length Iranian mobile/fixed numbers only; do not infer other country codes.
+    static String identity(String raw){
+        String a=address(raw);
+        if(a.matches("0[1-9][0-9]{9}"))return "+98"+a.substring(1);
+        return a;
+    }
+    static String domesticAlias(String raw){String a=identity(raw);return a.matches("\\+98[1-9][0-9]{9}")?"0"+a.substring(3):a;}
+    private static String legacyThread(String addr){String a=address(addr);return a.matches("\\+?[0-9]{1,15}")?"sms-num-"+a:"sms-"+Base64.getUrlEncoder().withoutPadding().encodeToString(a.getBytes(java.nio.charset.StandardCharsets.UTF_8));}
+    static String thread(String addr){return legacyThread(identity(addr));}
     static String peerAddress(String id){
         if(!id.startsWith("sms-")||id.length()>500||BUDDY.equals(id))throw new IllegalArgumentException("Invalid SMS thread");
         String a=id.startsWith("sms-num-")?id.substring(8):new String(Base64.getUrlDecoder().decode(id.substring(4)),java.nio.charset.StandardCharsets.UTF_8);
-        if(!thread(a).equals(id))throw new IllegalArgumentException("Invalid SMS thread");
-        return a;
+        if(!legacyThread(a).equals(id))throw new IllegalArgumentException("Invalid SMS thread");
+        return identity(a);
     }
     // Numeric peer identifiers on the wire allow the stock iOS chat title and call action
     // to use a phone number. Keep old internal IDs accepted for cached clients.
@@ -54,10 +62,10 @@ final class SmsProtocol {
     static String internalPeer(String peer){
         if(peer.matches("\\+?[0-9]{7,15}"))return thread(peer);
         if(BUDDY.equals(peer))return peer;
-        peerAddress(peer);return peer;
+        return thread(peerAddress(peer));
     }
     static Command direct(String destination,String encoded){
-        String a=address(destination),text=unescape(encoded);
+        String a=identity(destination),text=unescape(encoded);
         if(!a.matches("\\+?[0-9]{7,15}")||text.trim().isEmpty()||text.length()>1200||text.indexOf('\0')>=0)throw new IllegalArgumentException("Invalid SMS destination or text");
         return new Command(a,text);
     }

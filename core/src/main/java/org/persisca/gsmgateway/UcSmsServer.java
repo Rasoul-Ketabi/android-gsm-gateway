@@ -14,6 +14,19 @@ final class UcSmsServer {
     private static final class Denied extends SecurityException{final String reason;Denied(String r){super(r);reason=r;}}
     private static Denied denied(String reason){return new Denied(reason);}
     private final String user;private final byte[] password;private final SmsChat chat;private final Consumer<String> log;
+    private PrivatePhonebook phonebook;
+    synchronized void configurePhonebook(PrivatePhonebook book){phonebook=book;}
+    private Map<String,String> directory(String tenant)throws Exception{
+        Map<String,String> names=phonebook==null?Collections.emptyMap():phonebook.names(tenant);
+        LinkedHashMap<String,String> out=new LinkedHashMap<>();
+        for(Map.Entry<String,String> e:chat.contacts().entrySet()){
+            String p=SmsProtocol.internalPeer(e.getKey());
+            String fallback=SmsProtocol.BUDDY.equals(p)?e.getValue():SmsProtocol.peerAddress(p);
+            out.put(p,names.getOrDefault(fallback,fallback));
+        }
+        return out;
+    }
+    synchronized void refreshNames(){for(WebSocket c:new ArrayList<>(ready)){String t=sessions.get(c);if(t!=null&&c.isOpen())try{for(Map.Entry<String,String> e:directory(t).entrySet())sendStatus(c,t,e.getKey(),e.getValue());}catch(Exception e){log.accept("UC contact refresh unavailable");}}}
     private final Map<String,List<Challenge>> nonces=new HashMap<>();
     private final Map<WebSocket,String> sessions=new HashMap<>();
     private final Set<WebSocket> paths=new HashSet<>();
@@ -59,10 +72,11 @@ final class UcSmsServer {
         }catch(Exception e){reject(c,"handshake "+e.getClass().getSimpleName());}
     }
     private JSONObject buddy(String t,String id,String name)throws JSONException{return obj("tenant",t,"user_id",id,"name",name,"group","SMS","status",1,"display","","block_settings",obj());}
-    private JSONObject profile(String t)throws JSONException{return obj("tenant",t,"user_id",user,"name","GSM Gateway","user_type",3,"profile_image_url","");}
-    private JSONObject properties(String t)throws Exception{JSONArray a=new JSONArray();for(Map.Entry<String,String> e:chat.contacts().entrySet())a.put(buddy(t,SmsProtocol.wirePeer(e.getKey()),e.getValue()));return obj("profile",profile(t),"settings",obj("initial_status",1),"buddylist",obj("screened",false,"user",a));}
-    private JSONObject allUsers(String t)throws Exception{JSONArray a=new JSONArray();for(Map.Entry<String,String> e:chat.contacts().entrySet())a.put(obj("tenant",t,"user_id",SmsProtocol.wirePeer(e.getKey()),"user_name",e.getValue(),"user_group","SMS","disabledBuddy",false));return obj("user",a);}
-    private void status(WebSocket c,String t,String peer)throws Exception{String name=chat.contacts().get(peer);if(name==null)return;notify(c,"StatusNotified",obj("users",new JSONArray().put(obj("sender",SmsProtocol.sender(t,SmsProtocol.wirePeer(peer)),"client_param",obj("status",1,"display","","name",name)))));}
+    private JSONObject profile(String t)throws JSONException{return obj("tenant",t,"user_id",user,"name","You","user_type",3,"profile_image_url","");}
+    private JSONObject properties(String t)throws Exception{JSONArray a=new JSONArray();for(Map.Entry<String,String> e:directory(t).entrySet())a.put(buddy(t,SmsProtocol.wirePeer(e.getKey()),e.getValue()));return obj("profile",profile(t),"settings",obj("initial_status",1),"buddylist",obj("screened",false,"user",a));}
+    private JSONObject allUsers(String t)throws Exception{JSONArray a=new JSONArray();for(Map.Entry<String,String> e:directory(t).entrySet())a.put(obj("tenant",t,"user_id",SmsProtocol.wirePeer(e.getKey()),"user_name",e.getValue(),"user_group","SMS","disabledBuddy",false));return obj("user",a);}
+    private void sendStatus(WebSocket c,String t,String peer,String name)throws Exception{notify(c,"StatusNotified",obj("users",new JSONArray().put(obj("sender",SmsProtocol.sender(t,SmsProtocol.wirePeer(peer)),"client_param",obj("status",1,"display","","name",name)))));}
+    private void status(WebSocket c,String t,String peer)throws Exception{String internal=SmsProtocol.internalPeer(peer);String name=directory(t).get(internal);if(name!=null)sendStatus(c,t,internal,name);}
     private static long parseTime(String value,long fallback){try{if(value==null||value.isEmpty()||value.equals("null"))return fallback;try{return Long.parseLong(value);}catch(NumberFormatException ignored){}java.text.SimpleDateFormat f=new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss",Locale.ROOT);f.setTimeZone(TimeZone.getTimeZone("UTC"));return f.parse(value).getTime();}catch(Exception e){return fallback;}}
     synchronized void receive(WebSocket c,String wire){
         String tenant=sessions.get(c);if(tenant==null){try{JSONObject q=new JSONObject(wire);if("Logout".equals(q.optString("method"))){c.close(1000,"Logout");return;}}catch(Exception ignored){}reject(c,"RPC before authentication");return;}
@@ -97,12 +111,12 @@ final class UcSmsServer {
                     if(p.optInt("ctype")!=1)throw denied("send-content-type");
                     if(SmsProtocol.BUDDY.equals(peer)){String newPeer=chat.addRecipient(SmsProtocol.unescape(p.optString("text","")));status(c,tenant,newPeer);log.accept("UC SMS recipient added through setup chat");result=obj("action_id",now,"tstamp",now,"topic_ids",new JSONArray().put(obj("tenant",tenant,"user_id",peer,"topic_id",peer)));break;}
                     if(!chat.canSend())throw new IllegalStateException("SMS sending disabled");
-                    SmsChat.Message m=chat.send(internal,p.optString("text",""));log.accept("UC SMS SendText accepted by backend");result=obj("action_id",m.id,"tstamp",m.time,"topic_ids",new JSONArray().put(obj("tenant",tenant,"user_id",peer,"topic_id",peer)));if(!internal.equals(m.peer))status(c,tenant,m.peer);break;}
+                    SmsChat.Message m=chat.send(internal,p.optString("text",""));log.accept("UC SMS SendText accepted by backend");result=obj("action_id",m.id,"tstamp",m.time,"topic_ids",new JSONArray().put(obj("tenant",tenant,"user_id",SmsProtocol.wirePeer(m.peer),"topic_id",SmsProtocol.wirePeer(m.peer))));if(!internal.equals(m.peer))status(c,tenant,m.peer);break;}
                 case "Logout":reply(c,id,obj());c.close(1000,"Logout");return;
                 default:error(c,id,-32601,"Unsupported UC method");return;
             }
             reply(c,id,result);
-            if("SubscribeStatus".equals(method))for(String peer:chat.contacts().keySet())status(c,tenant,peer);
+            if("SubscribeStatus".equals(method))for(Map.Entry<String,String> e:directory(tenant).entrySet())sendStatus(c,tenant,e.getKey(),e.getValue());
         }catch(SecurityException e){
             String reason=e instanceof Denied?((Denied)e).reason:("Unknown SMS contact".equals(e.getMessage())?"recipient-not-in-directory":"storage-authorization");
             log.accept("UC RPC denied: "+method+" reason="+reason);error(c,id,-32001,"Access denied");

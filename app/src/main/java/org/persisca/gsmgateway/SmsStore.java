@@ -25,7 +25,7 @@ final class SmsStore extends SQLiteOpenHelper implements SmsChat {
     private final SecureRandom rng=new SecureRandom();
     private SecretKey key;
     static synchronized SmsStore get(Context c){if(instance==null)instance=new SmsStore(c.getApplicationContext());return instance;}
-    private SmsStore(Context c){super(c,"gateway-sms.db",null,2);context=c;vault=new SettingsVault(c);}
+    private SmsStore(Context c){super(c,"gateway-sms.db",null,3);context=c;vault=new SettingsVault(c);}
     @Override public void onCreate(SQLiteDatabase d){
         d.execSQL("CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
         d.execSQL("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, payload TEXT NOT NULL, outgoing INTEGER NOT NULL, unread INTEGER NOT NULL, fingerprint TEXT, kind INTEGER NOT NULL DEFAULT 0, parts INTEGER NOT NULL DEFAULT 0, sent INTEGER NOT NULL DEFAULT 0, fail INTEGER NOT NULL DEFAULT 0, reports INTEGER NOT NULL DEFAULT 0, delivered INTEGER NOT NULL DEFAULT 0, state INTEGER NOT NULL DEFAULT 0)");
@@ -39,7 +39,8 @@ final class SmsStore extends SQLiteOpenHelper implements SmsChat {
         d.execSQL("CREATE INDEX messages_peer ON messages(peer_key,ts,id)");
     }
     @Override public void onUpgrade(SQLiteDatabase d,int old,int next){
-        if(old!=1||next!=2)throw new IllegalStateException("SMS migration required");
+        if(next!=3||(old!=1&&old!=2))throw new IllegalStateException("SMS migration required");
+        if(old==1){
         createThreads(d);
         // Preserve old ciphertext and IDs; reclassify only messages with a known address.
         try(Cursor c=d.rawQuery("SELECT id,payload,kind FROM messages",null)){
@@ -53,15 +54,32 @@ final class SmsStore extends SQLiteOpenHelper implements SmsChat {
                 if(addr!=null){String pk=ensureThread(d,addr);ContentValues v=new ContentValues();v.put("peer_key",pk);v.put("payload",seal(text));d.update("messages",v,"id=?",new String[]{Long.toString(id)});}
             }
         }catch(Exception e){throw new IllegalStateException("SMS history migration failed",e);}
+        }
+        // SQLiteOpenHelper wraps onUpgrade in a transaction. Preserve message IDs,
+        // timestamps, ciphertext, unread state, carrier status and fingerprints.
+        try{
+            Map<String,String> labels=new LinkedHashMap<>();
+            try(Cursor c=d.rawQuery("SELECT peer_key,label FROM threads",null)){
+                while(c.moveToNext())labels.put(c.getString(0),open(c.getString(1)));
+            }
+            for(Map.Entry<String,String> e:labels.entrySet()){
+                String canonical=ensureThread(d,e.getValue());
+                if(!canonical.equals(e.getKey())){
+                    ContentValues v=new ContentValues();v.put("peer_key",canonical);
+                    d.update("messages",v,"peer_key=?",new String[]{e.getKey()});
+                    d.delete("threads","peer_key=?",new String[]{e.getKey()});
+                }
+            }
+        }catch(Exception e){throw new IllegalStateException("SMS identity migration failed",e);}
     }
     @Override public void onConfigure(SQLiteDatabase d){try(Cursor c=d.rawQuery("PRAGMA secure_delete=ON",null)){c.moveToFirst();}}
     // Use keyed encrypted-at-rest lookup; never write the phone number in plaintext SQLite columns.
-    private String threadKey(String addr)throws Exception{return fingerprint("thread\0"+SmsProtocol.address(addr));}
+    private String threadKey(String addr)throws Exception{return fingerprint("thread\0"+SmsProtocol.identity(addr));}
     private String ensureThread(SQLiteDatabase d,String addr)throws Exception{
-        addr=SmsProtocol.address(addr);String k=fingerprint(d,"thread\0"+addr);ContentValues v=new ContentValues();v.put("peer_key",k);v.put("label",seal(addr));d.insertWithOnConflict("threads",null,v,SQLiteDatabase.CONFLICT_IGNORE);return k;
+        addr=SmsProtocol.identity(addr);String k=fingerprint(d,"thread\0"+addr);ContentValues v=new ContentValues();v.put("peer_key",k);v.put("label",seal(addr));d.insertWithOnConflict("threads",null,v,SQLiteDatabase.CONFLICT_IGNORE);return k;
     }
     @Override public synchronized String addRecipient(String raw)throws Exception{
-        String a=SmsProtocol.address(raw);SmsProtocol.direct(a,"test");ensureThread(getWritableDatabase(),a);return SmsProtocol.thread(a);
+        String a=SmsProtocol.identity(raw);SmsProtocol.direct(a,"test");ensureThread(getWritableDatabase(),a);return SmsProtocol.thread(a);
     }
     @Override public synchronized Map<String,String> contacts()throws Exception{
         LinkedHashMap<String,String> out=new LinkedHashMap<>();out.put(SmsProtocol.BUDDY,"New SMS (setup)");
@@ -137,8 +155,9 @@ final class SmsStore extends SQLiteOpenHelper implements SmsChat {
         SmsManager manager=SmsManager.getSmsManagerForSubscriptionId(sub);
         ArrayList<String> parts=manager.divideMessage(command.text);if(parts.isEmpty()||parts.size()>6)throw new IllegalArgumentException("Maximum six carrier segments");
         long now=System.currentTimeMillis();String fp=fingerprint("out\0"+command.number+"\0"+command.text);
+        String legacyFp=fingerprint("out\0"+SmsProtocol.domesticAlias(command.number)+"\0"+command.text);
         // Never silently retry a carrier send. Suppress duplicate RPC retries for one minute.
-        List<Message> old=query("kind=2 AND fingerprint=? AND ts>=?",new String[]{fp,Long.toString(now-60000)},"id DESC",1);if(!old.isEmpty())return old.get(0);
+        List<Message> old=query("kind=2 AND (fingerprint=? OR fingerprint=?) AND ts>=?",new String[]{fp,legacyFp,Long.toString(now-60000)},"id DESC",1);if(!old.isEmpty())return old.get(0);
         try(Cursor c=getReadableDatabase().rawQuery("SELECT count(*),coalesce(max(ts),0) FROM messages WHERE kind=2 AND ts>=?",new String[]{Long.toString(now-60000)})){if(c.moveToFirst()&&(c.getInt(0)>=6||now-c.getLong(1)<10000))throw new IllegalStateException();}
         Message m=insert(command.text,true,false,fp,2,parts.size(),command.number);
         ArrayList<PendingIntent> sent=new ArrayList<>(),delivery=new ArrayList<>();
