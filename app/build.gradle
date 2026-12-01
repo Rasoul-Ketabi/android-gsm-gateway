@@ -5,7 +5,7 @@ android {
     ndkVersion '27.2.12479018'
     externalNativeBuild { cmake { path file('src/main/cpp/CMakeLists.txt'); version '3.22.1' } }
     packaging { jniLibs { useLegacyPackaging = true }; resources { excludes += ['META-INF/versions/9/OSGI-INF/MANIFEST.MF','META-INF/DEPENDENCIES'] } }
-    defaultConfig { applicationId 'org.persisca.gsmgateway'; minSdk 30; targetSdk 35; ndk { abiFilters 'armeabi-v7a', 'arm64-v8a' }; versionCode 26; versionName '0.7.7-local-avatars' }
+    defaultConfig { applicationId 'org.persisca.gsmgateway'; minSdk 30; targetSdk 35; ndk { abiFilters 'armeabi-v7a', 'arm64-v8a' }; versionCode 27; versionName '0.7.8-neutral-presence' }
     signingConfigs {
         debug {
             def stableStore = System.getenv('GATEWAY_SIGNING_STORE')

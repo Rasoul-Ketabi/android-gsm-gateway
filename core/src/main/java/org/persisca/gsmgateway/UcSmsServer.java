@@ -10,6 +10,10 @@ import org.json.*;
 /** Minimal UC JSON-RPC endpoint, verified against Brekeke ucclient.js. */
 final class UcSmsServer {
     private static final long NONCE_MS=30000;
+    // Stock Brekeke has no unknown-presence state and maps omitted/unknown codes to 0.
+    // Use its non-green fallback for SMS-only peers, with an explicit unknown label.
+    private static final int SMS_PRESENCE_FALLBACK=0;
+    private static final String SMS_PRESENCE_TEXT="SMS - presence unknown";
     private static final class Challenge{final String nonce;final long until;Challenge(String n,long t){nonce=n;until=t;}}
     private static final class Denied extends SecurityException{final String reason;Denied(String r){super(r);reason=r;}}
     private static Denied denied(String reason){return new Denied(reason);}
@@ -86,12 +90,12 @@ final class UcSmsServer {
             log.accept("UC SMS account authenticated");
         }catch(Exception e){reject(c,"handshake "+e.getClass().getSimpleName());}
     }
-    private JSONObject buddy(String t,String id,String name)throws JSONException{return obj("tenant",t,"user_id",id,"name",name,"group","SMS","status",1,"display","","block_settings",obj());}
+    private JSONObject buddy(String t,String id,String name)throws JSONException{return obj("tenant",t,"user_id",id,"name",name,"group","SMS","status",SMS_PRESENCE_FALLBACK,"display",SMS_PRESENCE_TEXT,"block_settings",obj());}
     private JSONObject profile(String t)throws JSONException{return obj("tenant",t,"user_id",user,"name","You","user_type",3,"profile_image_url",avatarUrl(t,user,"You",true));}
     private JSONObject properties(String t)throws Exception{JSONArray a=new JSONArray();for(Map.Entry<String,String> e:directory(t).entrySet())a.put(buddy(t,SmsProtocol.wirePeer(e.getKey()),e.getValue()));return obj("profile",profile(t),"settings",obj("initial_status",1),"buddylist",obj("screened",false,"user",a));}
     private JSONObject allUsers(String t)throws Exception{JSONArray a=new JSONArray();for(Map.Entry<String,String> e:directory(t).entrySet())a.put(obj("tenant",t,"user_id",SmsProtocol.wirePeer(e.getKey()),"user_name",e.getValue(),"user_group","SMS","disabledBuddy",false));return obj("user",a);}
     private void sendStatus(WebSocket c,String t,String peer,String name)throws Exception{
-        JSONObject param=obj("status",1,"display","","name",name);
+        JSONObject param=obj("status",SMS_PRESENCE_FALLBACK,"display",SMS_PRESENCE_TEXT,"name",name);
         avatarStatus(param,t,peer,name,false);
         notify(c,"StatusNotified",obj("users",new JSONArray().put(obj("sender",SmsProtocol.sender(t,SmsProtocol.wirePeer(peer)),"client_param",param))));
     }

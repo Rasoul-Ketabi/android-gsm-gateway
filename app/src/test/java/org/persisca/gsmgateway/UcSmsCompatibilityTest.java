@@ -77,11 +77,22 @@ public class UcSmsCompatibilityTest {
         u.open(auth.socket,url+"&password="+md5("1001:"+nonce+":"+md5("password-1234")));
         rpc(u,auth,1,"GetProperties",new JSONObject());
         assertTrue(auth.result(1).getJSONObject("profile").getString("profile_image_url").endsWith("/own"));
+        JSONArray buddies=auth.result(1).getJSONObject("buddylist").getJSONArray("user");
+        assertEquals(3,buddies.length());
+        for(int i=0;i<buddies.length();i++){
+            assertEquals(0,buddies.getJSONObject(i).getInt("status"));
+            assertEquals("SMS - presence unknown",buddies.getJSONObject(i).getString("display"));
+        }
+        assertEquals(1,auth.result(1).getJSONObject("settings").getInt("initial_status"));
         rpc(u,auth,2,"SubscribeStatus",new JSONObject());
         Map<String,String> images=new HashMap<>();
         for(JSONObject msg:auth.wire)if("StatusNotified".equals(msg.optString("method"))){
             JSONObject x=msg.getJSONObject("params").getJSONArray("users").getJSONObject(0);
-            images.put(x.getJSONObject("sender").getString("user_id"),new JSONObject(x.getJSONObject("client_param").getString("ucclient_customized_status")).getString("myProfileImageUrl"));
+            String peer=x.getJSONObject("sender").getString("user_id");
+            JSONObject param=x.getJSONObject("client_param");
+            assertEquals("1001".equals(peer)?1:0,param.getInt("status"));
+            assertEquals("1001".equals(peer)?"":"SMS - presence unknown",param.getString("display"));
+            images.put(peer,new JSONObject(param.getString("ucclient_customized_status")).getString("myProfileImageUrl"));
         }
         assertEquals(4,images.size());assertTrue(images.get("1001").endsWith("/own"));
         assertNotEquals(images.get("+989123456789"),images.get("+989351234567"));
