@@ -77,7 +77,7 @@ public final class PalProbe extends WebSocketServer {
     public PalProbe(InetSocketAddress bind,SSLContext tls,String user,String password,String ssid,String spki,LpcServer lpc,Consumer<String> log){
         super(bind,2,Collections.singletonList(new Draft_6455(Collections.emptyList(),Arrays.asList(new org.java_websocket.protocols.Protocol("sip"),new org.java_websocket.protocols.Protocol("")),65536)));
         if(!(bind.getAddress() instanceof Inet4Address)||!(bind.getAddress().isSiteLocalAddress()||bind.getAddress().isLoopbackAddress())||!user.matches("[A-Za-z0-9._-]{1,64}")||password.length()<12)throw new IllegalArgumentException("Invalid lab account or LAN address");
-        this.user=user;this.password=password.getBytes(StandardCharsets.UTF_8);this.ssid=ssid;this.spki=spki;this.lpc=lpc;this.log=log;this.sip=new SipLab(log);if(lpc!=null)sip.configureWakeFailure(lpc::recoverWake);
+        this.user=user;this.password=password.getBytes(StandardCharsets.UTF_8);this.ssid=ssid;this.spki=spki;this.lpc=lpc;this.log=log;this.sip=new SipLab(log);if(lpc!=null){sip.configureWakeFailure(lpc::recoverWake);sip.configureWakeEvidence(lpc::sipRegistrationObserved,lpc::sipResponseObserved);}
         sip.configureCallerNames((phone,caller)->{
             String tenant=ContactIdentity.tenantForPhone(phone,user);
             return tenant==null?caller:identities.callName(tenant,caller);

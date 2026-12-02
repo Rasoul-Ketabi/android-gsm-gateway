@@ -22,6 +22,9 @@ final class SipLab {
     private LabMedia.Factory mediaFactory,gsmMedia;
     private GsmControl gsm;
     private Consumer<String> wakeFailure=pn->{};
+    private Consumer<String> wakeRegistration=phone->{};
+    private java.util.function.BiConsumer<String,Integer> wakeResponse=(pn,code)->{};
+    synchronized void configureWakeEvidence(Consumer<String> registered,java.util.function.BiConsumer<String,Integer> response){wakeRegistration=registered;wakeResponse=response;}
     synchronized void configureWakeFailure(Consumer<String> callback){wakeFailure=callback;}
     private java.util.function.BiFunction<String,String,String> callerNames=(phone,caller)->caller;
     synchronized void configureCallerNames(java.util.function.BiFunction<String,String,String> resolver){callerNames=resolver;}
@@ -41,7 +44,7 @@ final class SipLab {
     private static final class PendingWake{final String gsmId,caller,phone,pnId,name;PendingWake(String g,String c,String p,String n,String d){gsmId=g;caller=c;phone=p;pnId=n;name=d;}}
     private PendingWake pendingWake;
     synchronized boolean beginWake(String id,String caller,String phone,String pnId){return beginWake(id,caller,phone,pnId,caller);}
-    synchronized boolean beginWake(String id,String caller,String phone,String pnId,String name){if(call!=null||pendingWake!=null||gsm==null||gsmMedia==null)return false;PendingWake p=new PendingWake(id,caller,phone,pnId,name);pendingWake=p;timer.schedule(()->{synchronized(this){if(pendingWake==p){pendingWake=null;log.accept("LPC call wake expired without SIP registration");wakeFailure.accept(p.pnId);}}},30,TimeUnit.SECONDS);return true;}
+    synchronized boolean beginWake(String id,String caller,String phone,String pnId,String name){if(call!=null||pendingWake!=null||gsm==null||gsmMedia==null)return false;PendingWake p=new PendingWake(id,caller,phone,pnId,name);pendingWake=p;timer.schedule(()->{synchronized(this){if(pendingWake==p){pendingWake=null;log.accept("LPC call wake expired without SIP registration");}}},30,TimeUnit.SECONDS);return true;}
     synchronized void tryWakeNow(String phone){resumeWake(phone);}
     synchronized void abandonWake(String id){if(pendingWake!=null&&pendingWake.gsmId.equals(id))pendingWake=null;}
     private void resumeWake(String phone){PendingWake p=pendingWake;if(p==null||!p.phone.equals(phone))return;if(dialInternal(p.gsmId,p.caller,p.phone,p.pnId,p.name)){pendingWake=null;log.accept("LPC call resumed after authenticated SIP registration");}}
@@ -132,7 +135,7 @@ final class SipLab {
                     String clean=contact.replaceAll("(?i);expires=[0-9]+","");
                     contacts.get(c).put(from,clean);if(!from.endsWith("~video"))lastMainRegister.put(c,androidFreeNow());
                     c.send(response(r,200,"OK","Contact: "+clean+";expires="+exp+"\r\nExpires: "+exp+"\r\n"));
-                    log.accept(from.endsWith("~video")?"SIP video registration acknowledged (no media)":"SIP REGISTER acknowledged");if(!from.endsWith("~video"))resumeWake(from);return;
+                    log.accept(from.endsWith("~video")?"SIP video registration acknowledged (no media)":"SIP REGISTER acknowledged");if(!from.endsWith("~video")){wakeRegistration.accept(from);resumeWake(from);}return;
                 case "OPTIONS":
                     c.send(response(r,200,"OK","Allow: REGISTER, OPTIONS, INVITE, ACK, CANCEL, BYE\r\n"));return;
                 case "INVITE":
@@ -221,7 +224,7 @@ final class SipLab {
         if(!raw.matches("(?s).*\\r\\n(?i:CSeq):\\s*[0-9]+ INVITE\\r\\n.*"))return;
         Request r=new Request("INVITE sip:1000@"+host+" SIP/2.0"+raw.substring(end));
         if(!d.id.equals(r.one("call-id")))return;
-        d.sipProgress=true;
+        d.sipProgress=true;if(d.pnId!=null)wakeResponse.accept(d.pnId,code);
         if(code<200){log.accept("SIP outgoing response: "+code);return;}
         log.accept("SIP outgoing final response: "+code);
         d.remote=r.one("to");

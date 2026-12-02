@@ -14,7 +14,13 @@ import org.json.*;
 /** Local Push protocol lab. No cloud requests. Only PAL-authorized token pairs may register. */
 public final class LpcServer implements AutoCloseable {
     private static final int MAX = 65536;
-    private final SSLServerSocket listener;
+    private volatile SSLServerSocket listener;
+    private final Object listenerGuard=new Object();
+    private final InetAddress bindAddress;
+    private final SSLContext tlsContext;
+    private final int bindPort;
+    private final AtomicLong listenerRecoveries=new AtomicLong();
+    private final java.util.concurrent.atomic.AtomicBoolean started=new java.util.concurrent.atomic.AtomicBoolean();
     private volatile LanPolicy lanPolicy;
     void restrictLan(LanPolicy p){lanPolicy=p;}
     private final Consumer<String> log;
@@ -32,7 +38,22 @@ public final class LpcServer implements AutoCloseable {
     private volatile long lastWakeRecovery=Long.MIN_VALUE;
     private static long now(){return System.nanoTime()/1000000L;}
     public boolean connected(){Peer p=peer;return !closed&&p!=null&&!p.retiring.get()&&!p.socket.isClosed();}
-    public String healthSummary(){Peer p=peer;return p==null?"LPC waiting for iPhone; recoveries "+recoveries.get():"LPC session "+p.id+"; "+p.health.summary(now())+"; recoveries "+recoveries.get();}
+    public boolean listenerHealthy(){SSLServerSocket s=listener;return !closed&&s!=null&&!s.isClosed()&&s.isBound();}
+    public String healthSummary(){Peer p=peer;LpcWakeObservation w=p==null?null:p.wake;
+        return (listenerHealthy()?"Listener ready":"Listener recovering")+"; rebinds "+listenerRecoveries.get()+"\n"+
+            (p==null?"LPC waiting for iPhone":"LPC session "+p.id+"; "+p.health.summary(now()))+
+            "; recoveries "+recoveries.get()+(w==null?"":"\nLast wake: "+w.summary()+"; UI unverified");}
+    private void reportWake(Peer p,LpcWakeObservation w,String result){
+        if(result!=null)log.accept("LPC session "+p.id+" wake result id="+w.requestId+": "+result+" (UI unverified)");
+    }
+    void sipRegistrationObserved(String phone){
+        Peer p=peer;LpcWakeObservation w=p==null?null:p.wake;
+        if(w!=null)reportWake(p,w,w.registered(phone,now()));
+    }
+    void sipResponseObserved(String pnId,int code){
+        Peer p=peer;LpcWakeObservation w=p==null?null:p.wake;
+        if(w!=null&&pnId!=null)reportWake(p,w,w.response(pnId,code,now()));
+    }
     private void recover(Peer p,String reason){
         if(closed||p==null||peer!=p||!p.retiring.compareAndSet(false,true))return;
         recoveries.incrementAndGet();log.accept("LPC session "+p.id+" automatic recovery: "+reason+"; waiting for iOS reconnect");
@@ -42,7 +63,10 @@ public final class LpcServer implements AutoCloseable {
     void recoverWake(String pnId){
         try{watchdog.execute(()->{
             Peer p=peer;long n=now();
-            if(p==null||!Objects.equals(p.lastWakePn,pnId)||(lastWakeRecovery!=Long.MIN_VALUE&&n-lastWakeRecovery<60000)||p.health.pendingNotice())return;
+            if(p==null||!Objects.equals(p.lastWakePn,pnId))return;
+            if((lastWakeRecovery!=Long.MIN_VALUE&&n-lastWakeRecovery<60000)||p.health.pendingNotice()){
+                log.accept("LPC session "+p.id+" wake recovery deferred: cooldown or pending notification");return;
+            }
             lastWakeRecovery=n;recover(p,"call wake had no SIP progress (UI unverified)");
         });}catch(RejectedExecutionException ignored){}
     }
@@ -61,24 +85,61 @@ public final class LpcServer implements AutoCloseable {
     }
     static boolean constant(String a,String b){return MessageDigest.isEqual(a.getBytes(StandardCharsets.UTF_8),b.getBytes(StandardCharsets.UTF_8));}
     public LpcServer(InetAddress addr,int port,SSLContext tls,Consumer<String> logger)throws IOException{
-        log=logger;
-        listener=(SSLServerSocket)tls.getServerSocketFactory().createServerSocket();
-        try {listener.setReuseAddress(true);listener.bind(new InetSocketAddress(addr,port),8);}
-        catch(IOException e){listener.close();throw e;}
-        List<String> protocols=Arrays.asList(listener.getSupportedProtocols());
-        listener.setEnabledProtocols(protocols.contains("TLSv1.3")?new String[]{"TLSv1.3","TLSv1.2"}:new String[]{"TLSv1.2"});
+        log=logger;bindAddress=addr;tlsContext=tls;
+        listener=openListener(port);bindPort=listener.getLocalPort();
     }
-    public int port(){return listener.getLocalPort();}
+    private SSLServerSocket openListener(int port)throws IOException{
+        SSLServerSocket s=(SSLServerSocket)tlsContext.getServerSocketFactory().createServerSocket();
+        try{
+            s.setReuseAddress(true);s.bind(new InetSocketAddress(bindAddress,port),8);
+            List<String> protocols=Arrays.asList(s.getSupportedProtocols());
+            s.setEnabledProtocols(protocols.contains("TLSv1.3")?new String[]{"TLSv1.3","TLSv1.2"}:new String[]{"TLSv1.2"});
+            return s;
+        }catch(IOException|RuntimeException e){try{s.close();}catch(IOException ignored){}throw e;}
+    }
+    public int port(){return bindPort;}
+    private void closeListener(SSLServerSocket expected){
+        synchronized(listenerGuard){
+            if(listener==expected)listener=null;
+            if(expected!=null)try{expected.close();}catch(IOException ignored){}
+        }
+    }
+    private void acceptLoop(){
+        LpcRetryBackoff backoff=new LpcRetryBackoff();
+        log.accept("LPC TLS listener ready on "+port());
+        while(!closed){
+            SSLServerSocket s=listener;
+            try{
+                if(s==null){
+                    SSLServerSocket replacement=openListener(bindPort);
+                    synchronized(listenerGuard){
+                        if(closed){replacement.close();return;}
+                        listener=replacement;s=replacement;
+                    }
+                    listenerRecoveries.incrementAndGet();
+                    log.accept("LPC TLS listener rebound on "+port()+"; authorization retained");
+                }
+                SSLSocket client=(SSLSocket)s.accept();backoff.reset();
+                if(closed){client.close();return;}
+                try{
+                    if(lanPolicy!=null&&!lanPolicy.allows(client.getInetAddress())){client.close();log.accept("LAN security: nonlocal LPC peer rejected");continue;}
+                    if(sockets.size()>=3){client.close();continue;}
+                    sockets.add(client);workers.execute(()->serve(client));
+                }catch(IOException|RejectedExecutionException e){
+                    sockets.remove(client);try{client.close();}catch(IOException ignored){}
+                    if(!closed)log.accept("LPC accepted peer setup failed: "+e.getClass().getSimpleName());
+                }
+            }catch(IOException|RuntimeException e){
+                if(closed)return;
+                closeListener(s);long delay=backoff.next();
+                log.accept("LPC listener fault: "+e.getClass().getSimpleName()+"; automatic rebind in "+delay+"ms");
+                try{Thread.sleep(delay);}catch(InterruptedException x){Thread.currentThread().interrupt();return;}
+            }
+        }
+    }
     public void start(){
-        workers.execute(()->{
-            log.accept("LPC TLS listener ready on "+port());
-            while(!closed){try{
-                SSLSocket s=(SSLSocket)listener.accept();
-                if(lanPolicy!=null&&!lanPolicy.allows(s.getInetAddress())){s.close();log.accept("LAN security: nonlocal LPC peer rejected");continue;}
-                if(sockets.size()>=3){s.close();continue;}
-                sockets.add(s);workers.execute(()->serve(s));
-            }catch(IOException|RejectedExecutionException e){if(!closed)log.accept("LPC accept failed");}}
-        });
+        if(closed||!started.compareAndSet(false,true))return;
+        workers.execute(this::acceptLoop);
         scheduler.scheduleAtFixedRate(()->{
             Peer p=peer;if(p==null||p.retiring.get())return;
             try{
@@ -88,7 +149,9 @@ public final class LpcServer implements AutoCloseable {
         watchdog.scheduleWithFixedDelay(()->{
             Peer p=peer;if(p==null||closed||p.retiring.get())return;
             String failure=p.health.failure(now());
-            if(failure!=null)recover(p,failure);
+            if(failure!=null){recover(p,failure);return;}
+            LpcWakeObservation w=p.wake;
+            if(w!=null){String result=w.expire(now());if(result!=null){reportWake(p,w,result);recoverWake(w.pnId);}}
         },1,1,TimeUnit.SECONDS);
     }
     public synchronized void authorize(String phone,String token,String voip,String appid)throws Exception{
@@ -102,7 +165,7 @@ public final class LpcServer implements AutoCloseable {
         Registration r=registration;
         if(r!=null && r.phone.equals(phone)&&constant(r.token,token)){if(store!=null)store.clear();registration=null;disconnectPeer();log.accept("LPC authorization removed");}
     }
-    private void disconnectPeer(){Peer p=peer;peer=null;if(p!=null)try{p.socket.close();}catch(IOException ignored){}}
+    private void disconnectPeer(){Peer p=peer;peer=null;if(p!=null){LpcWakeObservation w=p.wake;if(w!=null)reportWake(p,w,w.finish("session replaced or stopped",now()));try{p.socket.close();}catch(IOException ignored){}}}
     private long nextId(){return ids.getAndUpdate(x->x>=0xfffffffeL?1:x+1);}
     static JSONObject request(long id,int key,JSONObject value)throws JSONException{
         return new JSONObject().put("command","request").put("requestIdentifier",id).put("payload",
@@ -124,7 +187,7 @@ public final class LpcServer implements AutoCloseable {
         final long id=sessionIds.incrementAndGet();
         final LpcHealth health=new LpcHealth(now());
         final java.util.concurrent.atomic.AtomicBoolean retiring=new java.util.concurrent.atomic.AtomicBoolean();
-        volatile long awaitingTest;volatile String lastWakePn;
+        volatile long awaitingTest;volatile String lastWakePn;volatile LpcWakeObservation wake;
         final java.util.concurrent.locks.ReentrantLock writeLock=new java.util.concurrent.locks.ReentrantLock();
         Peer(SSLSocket s,JSONObject u)throws IOException{socket=s;out=new DataOutputStream(s.getOutputStream());identity=u;}
         void send(JSONObject o)throws IOException{
@@ -181,7 +244,8 @@ public final class LpcServer implements AutoCloseable {
                 }else throw new IOException("Unknown LPC command");
             }
         }catch(Exception e){if(!closed)log.accept("LPC session ended"+(current==null?" before registration":" id="+current.id)+": "+e.getClass().getSimpleName());}
-        finally{ synchronized(this){if(peer==current)peer=null;}sockets.remove(s);try{s.close();}catch(IOException ignored){} }
+        finally{if(current!=null){LpcWakeObservation w=current.wake;if(w!=null)reportWake(current,w,w.finish("session ended before SIP evidence",now()));}
+            synchronized(this){if(peer==current)peer=null;}sockets.remove(s);try{s.close();}catch(IOException ignored){} }
     }
     /** Existing authenticated LPC channel, real SMS notification. No call marker. */
     public synchronized boolean hasSmsPeer(String account,String tenant){
@@ -202,7 +266,11 @@ public final class LpcServer implements AutoCloseable {
         JSONObject sender=new JSONObject().put("uuid","gsm-gateway").put("uuid2","gsm-gateway").put("deviceName","GSM Gateway").put("appid","org.persisca.gsmgateway");
         JSONObject custom=callPayload(phone,account,tenant,caller,displayName,pnId,host,port,grant);
         JSONObject msg=new JSONObject().put("routing",new JSONObject().put("sender",sender).put("receiver",p.identity)).put("message","Incoming SIM call").put("custom",custom);
-        long rid=nextId();p.lastWakePn=pnId;p.sendTracked(rid,"call wake",request(rid,3,msg));log.accept("LPC real incoming call wake sent");return true;
+        long rid=nextId();LpcWakeObservation old=p.wake;
+        if(old!=null)reportWake(p,old,old.finish("superseded by newer wake",now()));
+        LpcWakeObservation w=new LpcWakeObservation(phone,pnId,rid,now());p.lastWakePn=pnId;p.wake=w;
+        try{p.sendTracked(rid,"call wake",request(rid,3,msg));}catch(Exception e){reportWake(p,w,w.finish("wake write failed",now()));throw e;}
+        log.accept("LPC real incoming call wake sent");return true;
     }
     static JSONObject callPayload(String phone,String account,String tenant,String caller,String displayName,String pnId,String host,int port,String grant)throws JSONException{
         String safe=ContactIdentity.callerNumber(caller);
@@ -229,7 +297,7 @@ public final class LpcServer implements AutoCloseable {
         return true;
     }
     @Override public synchronized void close(){
-        closed=true;registration=null;disconnectPeer();try{listener.close();}catch(IOException ignored){}
+        closed=true;registration=null;closeListener(listener);disconnectPeer();
         for(SSLSocket s:sockets)try{s.close();}catch(IOException ignored){}
         scheduler.shutdownNow();watchdog.shutdownNow();workers.shutdownNow();
     }

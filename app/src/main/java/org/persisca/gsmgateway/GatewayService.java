@@ -123,6 +123,8 @@ public final class GatewayService extends Service {
         try{
             nextLpc=new LpcServer(a,cfg.lpcPort,identity.tls,this::log);nextLpc.restrictLan(policy);
             nextPal=new PalProbe(new InetSocketAddress(a,cfg.port),identity.tls,cfg.user,cfg.password,cfg.wifi,identity.spki,nextLpc,this::log);
+            boolean extended=new SettingsVault(this).prefs.getBoolean("extendedWssTimeout",false);
+            nextPal.setConnectionLostTimeout(extended?90:30);log("WebSocket connection-lost timeout setting: "+(extended?90:30)+"s");
             nextPal.restrictLan(policy);PrivatePhonebook book=PhonebookVault.book(this,cfg,identity.spki);
             nextPal.configurePhonebook(book);
             PhonebookVault bookScope=new PhonebookVault(this,cfg,identity.spki);
