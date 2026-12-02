@@ -13,7 +13,7 @@ final class LpcHealth {
     private final Map<Long,Pending> pending=new LinkedHashMap<>();
     private final long started;
     private long lastHeartbeat=-1,rtt=-1,writeStart=-1;
-    private String lastNotice="none";
+    private String lastCall="none",lastSms="none",lastTest="none";
     LpcHealth(long now){started=now;}
     synchronized void beforeWrite(long now){writeStart=now;}
     synchronized void afterWrite(){writeStart=-1;}
@@ -25,7 +25,12 @@ final class LpcHealth {
     synchronized Pending ack(long id,long now){
         Pending p=pending.remove(id);if(p==null)return null;
         if("heartbeat".equals(p.kind)){lastHeartbeat=now;rtt=Math.max(0,now-p.at);}
-        else lastNotice=p.kind+" ACK "+Math.max(0,now-p.at)+" ms";
+        else {
+            String result="ACK "+Math.max(0,now-p.at)+" ms";
+            if("call wake".equals(p.kind))lastCall=result;
+            else if("SMS".equals(p.kind))lastSms=result;
+            else lastTest=p.kind+" "+result;
+        }
         return p;
     }
     synchronized String failure(long now){
@@ -41,7 +46,7 @@ final class LpcHealth {
     }
     synchronized boolean responsive(long now){return lastHeartbeat>=0&&now-lastHeartbeat<HEARTBEAT_GRACE;}
     synchronized String summary(long now){
-        return "heartbeat "+(lastHeartbeat<0?"awaiting first ACK":Math.max(0,now-lastHeartbeat)/1000+"s ago; RTT "+rtt+" ms")+"; "+lastNotice+"; UI unverified";
+        return "heartbeat "+(lastHeartbeat<0?"awaiting first ACK":Math.max(0,now-lastHeartbeat)/1000+"s ago; RTT "+rtt+" ms")+"; call "+lastCall+"; SMS "+lastSms+"; test "+lastTest+"; UI unverified";
     }
     synchronized boolean pendingNotice(){for(Pending p:pending.values())if(!"heartbeat".equals(p.kind))return true;return false;}
 }

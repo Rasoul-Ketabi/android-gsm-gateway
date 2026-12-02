@@ -27,9 +27,9 @@ public final class LpcServer implements AutoCloseable {
     private volatile boolean closed;
     private static final long HEARTBEAT_INTERVAL_MS=10000;
     private final ScheduledExecutorService watchdog=Executors.newSingleThreadScheduledExecutor();
-    private final AtomicLong sessionIds=new AtomicLong();
+    private static final AtomicLong sessionIds=new AtomicLong();
     private final AtomicLong recoveries=new AtomicLong();
-    private volatile long lastWakeRecovery=-60000;
+    private volatile long lastWakeRecovery=Long.MIN_VALUE;
     private static long now(){return System.nanoTime()/1000000L;}
     public boolean connected(){Peer p=peer;return !closed&&p!=null&&!p.retiring.get()&&!p.socket.isClosed();}
     public String healthSummary(){Peer p=peer;return p==null?"LPC waiting for iPhone; recoveries "+recoveries.get():"LPC session "+p.id+"; "+p.health.summary(now())+"; recoveries "+recoveries.get();}
@@ -42,7 +42,7 @@ public final class LpcServer implements AutoCloseable {
     void recoverWake(String pnId){
         try{watchdog.execute(()->{
             Peer p=peer;long n=now();
-            if(p==null||!Objects.equals(p.lastWakePn,pnId)||n-lastWakeRecovery<60000||p.health.pendingNotice())return;
+            if(p==null||!Objects.equals(p.lastWakePn,pnId)||(lastWakeRecovery!=Long.MIN_VALUE&&n-lastWakeRecovery<60000)||p.health.pendingNotice())return;
             lastWakeRecovery=n;recover(p,"call wake had no SIP progress (UI unverified)");
         });}catch(RejectedExecutionException ignored){}
     }
@@ -80,7 +80,7 @@ public final class LpcServer implements AutoCloseable {
             }catch(IOException|RejectedExecutionException e){if(!closed)log.accept("LPC accept failed");}}
         });
         scheduler.scheduleAtFixedRate(()->{
-            Peer p=peer;if(p==null)return;
+            Peer p=peer;if(p==null||p.retiring.get())return;
             try{
                 long id=nextId();p.sendTracked(id,"heartbeat",request(id,4,new JSONObject().put("count",id)));
             }catch(Exception e){recover(p,"heartbeat write failed");}
