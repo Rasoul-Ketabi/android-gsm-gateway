@@ -65,7 +65,7 @@ public final class LpcServer implements AutoCloseable {
             Peer p=peer;long n=now();
             if(p==null||!Objects.equals(p.lastWakePn,pnId))return;
             if((lastWakeRecovery!=Long.MIN_VALUE&&n-lastWakeRecovery<60000)||p.health.pendingNotice()){
-                log.accept("LPC session "+p.id+" wake recovery deferred: cooldown or pending notification");return;
+                log.accept("LPC session "+p.id+" wake recovery skipped: cooldown or pending notification");return;
             }
             lastWakeRecovery=n;recover(p,"call wake had no SIP progress (UI unverified)");
         });}catch(RejectedExecutionException ignored){}

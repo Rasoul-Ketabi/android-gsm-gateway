@@ -257,7 +257,7 @@ public final class PalProbe extends WebSocketServer {
         String name=identities.callName(tenant,safe);
         if(!sip.beginWake(id,safe,p,pn,name))return false;
         // Keep socket I/O off Android main/Telecom thread.
-        try{wakeWorker.execute(()->{try{if(!lpc.wakeCall(p,user,tenant,safe,name,pn,advertisedHost.isEmpty()?getAddress().getAddress().getHostAddress():advertisedHost,getPort(),sip.issue(p)))log.accept("LPC wake unavailable; trying registered SIP");sip.tryWakeNow(p);}catch(Exception e){log.accept("LPC wake failed; trying registered SIP");sip.tryWakeNow(p);}});return true;}catch(RejectedExecutionException e){sip.abandonWake(id);return false;}
+        try{wakeWorker.execute(()->{try{if(!sip.wakeStillRelevant(id,pn)){log.accept("LPC wake skipped: cellular call no longer awaiting wake");return;}if(!lpc.wakeCall(p,user,tenant,safe,name,pn,advertisedHost.isEmpty()?getAddress().getAddress().getHostAddress():advertisedHost,getPort(),sip.issue(p)))log.accept("LPC wake unavailable; trying registered SIP");sip.tryWakeNow(p);}catch(Exception e){log.accept("LPC wake failed; trying registered SIP");sip.tryWakeNow(p);}});return true;}catch(RejectedExecutionException e){sip.abandonWake(id);return false;}
     }
     public boolean hangupLabOnly(){return sip.labHangup();}
     public boolean hasMainRegistration(){return sip.hasMainRegistration();}

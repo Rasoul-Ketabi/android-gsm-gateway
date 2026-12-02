@@ -45,6 +45,10 @@ final class SipLab {
     private PendingWake pendingWake;
     synchronized boolean beginWake(String id,String caller,String phone,String pnId){return beginWake(id,caller,phone,pnId,caller);}
     synchronized boolean beginWake(String id,String caller,String phone,String pnId,String name){if(call!=null||pendingWake!=null||gsm==null||gsmMedia==null)return false;PendingWake p=new PendingWake(id,caller,phone,pnId,name);pendingWake=p;timer.schedule(()->{synchronized(this){if(pendingWake==p){pendingWake=null;log.accept("LPC call wake expired without SIP registration");}}},30,TimeUnit.SECONDS);return true;}
+    synchronized boolean wakeStillRelevant(String id,String pn){
+        if(pendingWake!=null&&pendingWake.gsmId.equals(id)&&pendingWake.pnId.equals(pn))return true;
+        return call!=null&&id.equals(call.gsmId)&&pn.equals(call.pnId)&&!call.gsmEnded&&!call.sipProgress&&!"cancelling".equals(call.state);
+    }
     synchronized void tryWakeNow(String phone){resumeWake(phone);}
     synchronized void abandonWake(String id){if(pendingWake!=null&&pendingWake.gsmId.equals(id))pendingWake=null;}
     private void resumeWake(String phone){PendingWake p=pendingWake;if(p==null||!p.phone.equals(phone))return;if(dialInternal(p.gsmId,p.caller,p.phone,p.pnId,p.name)){pendingWake=null;log.accept("LPC call resumed after authenticated SIP registration");}}

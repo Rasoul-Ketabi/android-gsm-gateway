@@ -19,9 +19,9 @@ public class SipLabTest {
         public void end(String id,boolean reject){remoteEnds.incrementAndGet();}
     },()->null);
     try{
-        assertTrue(lab.beginWake("first","anonymous","phone","pn"));
+        assertTrue(lab.beginWake("first","anonymous","phone","pn"));assertTrue(lab.wakeStillRelevant("first","pn"));assertFalse(lab.wakeStillRelevant("first","other"));
         lab.gsmState("first",3);
-        assertTrue(lab.beginWake("second","anonymous","phone","pn2"));
+        assertFalse(lab.wakeStillRelevant("first","pn"));assertTrue(lab.beginWake("second","anonymous","phone","pn2"));
         assertEquals(0,remoteEnds.get());
     }finally{lab.shutdown();}
  }
