@@ -25,9 +25,27 @@ public final class LpcServer implements AutoCloseable {
     private volatile Registration registration;
     private volatile Peer peer;
     private volatile boolean closed;
-    private static final long HEARTBEAT_INTERVAL_MS=10000, HEARTBEAT_TIMEOUT_MS=40000;
-    private volatile long lastAckLog;
-    public boolean connected(){Peer p=peer;return !closed&&p!=null&&!p.socket.isClosed();}
+    private static final long HEARTBEAT_INTERVAL_MS=10000;
+    private final ScheduledExecutorService watchdog=Executors.newSingleThreadScheduledExecutor();
+    private final AtomicLong sessionIds=new AtomicLong();
+    private final AtomicLong recoveries=new AtomicLong();
+    private volatile long lastWakeRecovery=-60000;
+    private static long now(){return System.nanoTime()/1000000L;}
+    public boolean connected(){Peer p=peer;return !closed&&p!=null&&!p.retiring.get()&&!p.socket.isClosed();}
+    public String healthSummary(){Peer p=peer;return p==null?"LPC waiting for iPhone; recoveries "+recoveries.get():"LPC session "+p.id+"; "+p.health.summary(now())+"; recoveries "+recoveries.get();}
+    private void recover(Peer p,String reason){
+        if(closed||p==null||peer!=p||!p.retiring.compareAndSet(false,true))return;
+        recoveries.incrementAndGet();log.accept("LPC session "+p.id+" automatic recovery: "+reason+"; waiting for iOS reconnect");
+        // Do not wait on the write monitor or the service executor.
+        try{p.socket.close();}catch(IOException ignored){}
+    }
+    void recoverWake(String pnId){
+        try{watchdog.execute(()->{
+            Peer p=peer;long n=now();
+            if(p==null||!Objects.equals(p.lastWakePn,pnId)||n-lastWakeRecovery<60000||p.health.pendingNotice())return;
+            lastWakeRecovery=n;recover(p,"call wake had no SIP progress (UI unverified)");
+        });}catch(RejectedExecutionException ignored){}
+    }
     public interface RegistrationStore{void save(String phone,String token,String voip,String appid)throws Exception;void clear()throws Exception;}
     private RegistrationStore store;
     public synchronized void restoreAuthorization(RegistrationStore s,String phone,String token,String voip,String appid){store=s;if(phone!=null&&token!=null&&voip!=null&&appid!=null)registration=new Registration(phone,token,voip,appid);}
@@ -64,14 +82,14 @@ public final class LpcServer implements AutoCloseable {
         scheduler.scheduleAtFixedRate(()->{
             Peer p=peer;if(p==null)return;
             try{
-                long now=System.nanoTime()/1000000L;
-                synchronized(p){
-                    if(p.awaitingHeartbeat!=0&&now-p.lastHeartbeatAck>=HEARTBEAT_TIMEOUT_MS){p.socket.close();log.accept("LPC heartbeat ACK timeout (40s grace)");return;}
-                    long id=nextId();p.heartbeats.add(id);while(p.heartbeats.size()>5)p.heartbeats.remove(p.heartbeats.iterator().next());
-                    p.awaitingHeartbeat=id;p.send(request(id,4,new JSONObject().put("count",id)));
-                }
-            }catch(Exception e){try{p.socket.close();}catch(IOException ignored){}}
+                long id=nextId();p.sendTracked(id,"heartbeat",request(id,4,new JSONObject().put("count",id)));
+            }catch(Exception e){recover(p,"heartbeat write failed");}
         },1,HEARTBEAT_INTERVAL_MS,TimeUnit.MILLISECONDS);
+        watchdog.scheduleWithFixedDelay(()->{
+            Peer p=peer;if(p==null||closed||p.retiring.get())return;
+            String failure=p.health.failure(now());
+            if(failure!=null)recover(p,failure);
+        },1,1,TimeUnit.SECONDS);
     }
     public synchronized void authorize(String phone,String token,String voip,String appid)throws Exception{
         Registration r=new Registration(phone,token,voip,appid);
@@ -103,10 +121,26 @@ public final class LpcServer implements AutoCloseable {
     }
     private final class Peer{
         final SSLSocket socket;final DataOutputStream out;final JSONObject identity;
-        volatile long awaitingHeartbeat, awaitingTest;
-        final LinkedHashSet<Long> heartbeats=new LinkedHashSet<>();long lastHeartbeatAck=System.nanoTime()/1000000L;volatile String testKind="";
+        final long id=sessionIds.incrementAndGet();
+        final LpcHealth health=new LpcHealth(now());
+        final java.util.concurrent.atomic.AtomicBoolean retiring=new java.util.concurrent.atomic.AtomicBoolean();
+        volatile long awaitingTest;volatile String lastWakePn;
+        final java.util.concurrent.locks.ReentrantLock writeLock=new java.util.concurrent.locks.ReentrantLock();
         Peer(SSLSocket s,JSONObject u)throws IOException{socket=s;out=new DataOutputStream(s.getOutputStream());identity=u;}
-        synchronized void send(JSONObject o)throws IOException{write(out,o);}
+        void send(JSONObject o)throws IOException{
+            boolean locked=false;
+            try{
+                locked=writeLock.tryLock(3,TimeUnit.SECONDS);
+                if(!locked||retiring.get()||socket.isClosed())throw new IOException("LPC write unavailable");
+                health.beforeWrite(now());try{write(out,o);}finally{health.afterWrite();}
+            }catch(InterruptedException e){Thread.currentThread().interrupt();throw new IOException("LPC write interrupted",e);}
+            finally{if(locked)writeLock.unlock();}
+        }
+        void sendTracked(long rid,String kind,JSONObject o)throws IOException{
+            if(!health.track(rid,kind,now())){recover(this,"pending request limit");throw new IOException("LPC request limit");}
+            try{send(o);}catch(IOException e){health.discard(rid);recover(this,"tracked write failed");throw e;}
+            if(!"heartbeat".equals(kind))log.accept("LPC session "+id+" "+kind+" submitted id="+rid);
+        }
     }
     private void serve(SSLSocket s){
         Peer current=null;
@@ -128,28 +162,30 @@ public final class LpcServer implements AutoCloseable {
                 if(closed||r==null||!r.matches(identity))throw new SecurityException("LPC identity not authorized");
                 disconnectPeer();current=new Peer(s,identity);current.send(ack(id));peer=current;
             }
-            log.accept("LPC device registered and acknowledged");
+            log.accept("LPC device registered and acknowledged; session "+current.id);
             s.setKeepAlive(true);s.setTcpNoDelay(true);s.setSoTimeout(50000);
             while(!closed){
                 JSONObject msg=read(in);long rid=msg.getLong("requestIdentifier");
                 if(rid<0||rid>0xffffffffL)throw new IOException("Invalid request id");
                 String command=msg.getString("command");
                 if("acknowledge".equals(command)){
-                    boolean heartbeatAck=false; synchronized(current){if(current.heartbeats.remove(rid)){heartbeatAck=true;current.lastHeartbeatAck=System.nanoTime()/1000000L;current.awaitingHeartbeat=0;}}
-                    if(heartbeatAck){long now=System.nanoTime()/1000000L;if(now-lastAckLog>=60000){lastAckLog=now;log.accept("LPC heartbeat ACK received; background channel alive");}}
-                    else if(rid==current.awaitingTest){current.awaitingTest=0;log.accept("LPC "+current.testKind+" ACK received (not proof of UI delivery)");}
+                    long n=now();LpcHealth.Pending ack=current.health.ack(rid,n);
+                    if(ack!=null){
+                        if(rid==current.awaitingTest)current.awaitingTest=0;
+                        log.accept("LPC session "+current.id+" "+ack.kind+" ACK id="+rid+" RTT="+Math.max(0,n-ack.at)+"ms (protocol only; UI unverified)");
+                    }
                 }else if("request".equals(command)){
                     JSONObject p=msg.getJSONObject("payload");
                     if(p.getInt("codingKey")==1){JSONObject again=new JSONObject(new String(Base64.getDecoder().decode(p.getString("data")),StandardCharsets.UTF_8));Registration r=registration;if(r==null||!r.matches(again))throw new SecurityException("LPC identity not authorized");}else if(p.getInt("codingKey")!=4)throw new IOException("Unsupported LPC client request");
                     current.send(ack(rid));
                 }else throw new IOException("Unknown LPC command");
             }
-        }catch(Exception e){if(!closed)log.accept("LPC session ended: "+e.getClass().getSimpleName());}
+        }catch(Exception e){if(!closed)log.accept("LPC session ended"+(current==null?" before registration":" id="+current.id)+": "+e.getClass().getSimpleName());}
         finally{ synchronized(this){if(peer==current)peer=null;}sockets.remove(s);try{s.close();}catch(IOException ignored){} }
     }
     /** Existing authenticated LPC channel, real SMS notification. No call marker. */
     public synchronized boolean hasSmsPeer(String account,String tenant){
-        Registration r=registration;return peer!=null&&!peer.socket.isClosed()&&r!=null&&!closed&&r.phone.matches(java.util.regex.Pattern.quote(tenant+"_"+account+"_phone")+"[1-4]_webphone");
+        Registration r=registration;return connected()&&r!=null&&r.phone.matches(java.util.regex.Pattern.quote(tenant+"_"+account+"_phone")+"[1-4]_webphone");
     }
     public synchronized boolean sendSmsNotice(String account,String tenant,long messageId,String thread,String name,String host,int port,String body)throws Exception{
         Peer p=peer;if(!hasSmsPeer(account,tenant)||p==null)return false;
@@ -157,16 +193,16 @@ public final class LpcServer implements AutoCloseable {
         JSONObject sender=new JSONObject().put("uuid",thread).put("uuid2",thread).put("deviceName",name).put("appid","org.persisca.gsmgateway");
         JSONObject custom=new JSONObject().put("senderUserId",thread).put("senderUserName",name).put("threadId",thread).put("tenant",tenant).put("to",account).put("host",host).put("pbxPort",Integer.toString(port)).put("body",bounded).put("messageId",Long.toString(messageId));
         JSONObject msg=new JSONObject().put("routing",new JSONObject().put("sender",sender).put("receiver",p.identity)).put("message",bounded).put("custom",custom);
-        p.send(request(nextId(),3,msg));return true;
+        long rid=nextId();p.sendTracked(rid,"SMS",request(rid,3,msg));return true;
     }
     /** Send an actual incoming call wakeup, correlated with the future INVITE. */
     public synchronized boolean wakeCall(String phone,String account,String tenant,String caller,String pnId,String host,int port,String grant)throws Exception{return wakeCall(phone,account,tenant,caller,caller,pnId,host,port,grant);}
     public synchronized boolean wakeCall(String phone,String account,String tenant,String caller,String displayName,String pnId,String host,int port,String grant)throws Exception{
-        Peer p=peer;Registration r=registration;if(p==null||closed||r==null||!r.phone.equals(phone))return false;
+        Peer p=peer;Registration r=registration;if(p==null||!connected()||r==null||!r.phone.equals(phone))return false;
         JSONObject sender=new JSONObject().put("uuid","gsm-gateway").put("uuid2","gsm-gateway").put("deviceName","GSM Gateway").put("appid","org.persisca.gsmgateway");
         JSONObject custom=callPayload(phone,account,tenant,caller,displayName,pnId,host,port,grant);
         JSONObject msg=new JSONObject().put("routing",new JSONObject().put("sender",sender).put("receiver",p.identity)).put("message","Incoming SIM call").put("custom",custom);
-        p.send(request(nextId(),3,msg));log.accept("LPC real incoming call wake sent");return true;
+        long rid=nextId();p.lastWakePn=pnId;p.sendTracked(rid,"call wake",request(rid,3,msg));log.accept("LPC real incoming call wake sent");return true;
     }
     static JSONObject callPayload(String phone,String account,String tenant,String caller,String displayName,String pnId,String host,int port,String grant)throws JSONException{
         String safe=ContactIdentity.callerNumber(caller);
@@ -187,14 +223,14 @@ public final class LpcServer implements AutoCloseable {
         }
         JSONObject body=new JSONObject().put("routing",new JSONObject().put("sender",sender).put("receiver",p.identity))
             .put("message",message).put("custom",custom);
-        long id=nextId();p.awaitingTest=id;p.testKind=call?"call test":"message test";
-        try{p.send(request(id,3,body));}catch(IOException e){p.awaitingTest=0;throw e;}
-        log.accept("LPC "+p.testKind+" frame sent; check iPhone screen");
+        long id=nextId();p.awaitingTest=id;String kind=call?"call test":"message test";
+        try{p.sendTracked(id,kind,request(id,3,body));}catch(IOException e){p.awaitingTest=0;throw e;}
+        log.accept("LPC "+kind+" frame sent; check iPhone screen");
         return true;
     }
     @Override public synchronized void close(){
         closed=true;registration=null;disconnectPeer();try{listener.close();}catch(IOException ignored){}
         for(SSLSocket s:sockets)try{s.close();}catch(IOException ignored){}
-        scheduler.shutdownNow();workers.shutdownNow();
+        scheduler.shutdownNow();watchdog.shutdownNow();workers.shutdownNow();
     }
 }

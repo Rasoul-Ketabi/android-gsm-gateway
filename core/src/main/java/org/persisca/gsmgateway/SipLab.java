@@ -21,6 +21,8 @@ final class SipLab {
     private final Map<WebSocket,Long> lastMainRegister=new HashMap<>();
     private LabMedia.Factory mediaFactory,gsmMedia;
     private GsmControl gsm;
+    private Consumer<String> wakeFailure=pn->{};
+    synchronized void configureWakeFailure(Consumer<String> callback){wakeFailure=callback;}
     private java.util.function.BiFunction<String,String,String> callerNames=(phone,caller)->caller;
     synchronized void configureCallerNames(java.util.function.BiFunction<String,String,String> resolver){callerNames=resolver;}
     synchronized void configureGsm(GsmControl g,LabMedia.Factory m){gsm=g;gsmMedia=m;}
@@ -39,7 +41,7 @@ final class SipLab {
     private static final class PendingWake{final String gsmId,caller,phone,pnId,name;PendingWake(String g,String c,String p,String n,String d){gsmId=g;caller=c;phone=p;pnId=n;name=d;}}
     private PendingWake pendingWake;
     synchronized boolean beginWake(String id,String caller,String phone,String pnId){return beginWake(id,caller,phone,pnId,caller);}
-    synchronized boolean beginWake(String id,String caller,String phone,String pnId,String name){if(call!=null||pendingWake!=null||gsm==null||gsmMedia==null)return false;PendingWake p=new PendingWake(id,caller,phone,pnId,name);pendingWake=p;timer.schedule(()->{synchronized(this){if(pendingWake==p){pendingWake=null;log.accept("LPC call wake expired without SIP registration");}}},30,TimeUnit.SECONDS);return true;}
+    synchronized boolean beginWake(String id,String caller,String phone,String pnId,String name){if(call!=null||pendingWake!=null||gsm==null||gsmMedia==null)return false;PendingWake p=new PendingWake(id,caller,phone,pnId,name);pendingWake=p;timer.schedule(()->{synchronized(this){if(pendingWake==p){pendingWake=null;log.accept("LPC call wake expired without SIP registration");wakeFailure.accept(p.pnId);}}},30,TimeUnit.SECONDS);return true;}
     synchronized void tryWakeNow(String phone){resumeWake(phone);}
     synchronized void abandonWake(String id){if(pendingWake!=null&&pendingWake.gsmId.equals(id))pendingWake=null;}
     private void resumeWake(String phone){PendingWake p=pendingWake;if(p==null||!p.phone.equals(phone))return;if(dialInternal(p.gsmId,p.caller,p.phone,p.pnId,p.name)){pendingWake=null;log.accept("LPC call resumed after authenticated SIP registration");}}
@@ -150,7 +152,7 @@ final class SipLab {
 
     private static final class Dialog {
         final WebSocket socket;final boolean incoming; final String id;
-        Request request;LabMedia media;String state,local,remote,target,branch,gsmId,pnId;boolean gsmEnded,gsmAnswered,rejectGsm;int cseq=1;
+        Request request;LabMedia media;String state,local,remote,target,branch,gsmId,pnId;boolean gsmEnded,gsmAnswered,rejectGsm,sipProgress;int cseq=1;
         Dialog(WebSocket s,boolean in,String i){socket=s;incoming=in;id=i;}
     }
     private boolean matches(WebSocket c,Request r){return call!=null&&call.socket==c&&call.id.equals(r.one("call-id"));}
@@ -202,7 +204,9 @@ final class SipLab {
         if(socket==null)return false;
         Dialog d=new Dialog(socket,false,tag()+"@"+host);d.state="preparing";d.gsmId=gsmId;d.pnId=pnId;d.local=(gsmId==null?"":ContactIdentity.sipDisplay(name==null?callerNames.apply(phone,caller):name,caller))+"<sip:"+caller+"@"+host+">;tag="+tag();d.remote="<sip:"+phone+"@"+host+">";d.target=uri(contact);d.branch="z9hG4bK"+tag();call=d;
         try{d.media=(d.gsmId==null?mediaFactory:gsmMedia).create();d.media.offer(new LabMedia.Result(){
-            public void ready(String sdp){synchronized(SipLab.this){if(call!=d)return;try{d.socket.send(wire(d,"INVITE",d.cseq,d.branch,sdp));d.state="calling";log.accept(d.gsmId==null?"SIP outgoing INVITE sent to foreground iPhone":"Cellular ringing mirrored to registered iPhone");timer.schedule(()->{synchronized(SipLab.this){if(call==d&&"calling".equals(d.state)){hangup();}}},35,TimeUnit.SECONDS);}catch(Exception e){finish();}}}
+            public void ready(String sdp){synchronized(SipLab.this){if(call!=d)return;try{d.socket.send(wire(d,"INVITE",d.cseq,d.branch,sdp));d.state="calling";
+                if(d.pnId!=null)timer.schedule(()->{synchronized(SipLab.this){if(call==d&&"calling".equals(d.state)&&!d.sipProgress){log.accept("SIP wake INVITE no response after 15s");wakeFailure.accept(d.pnId);}}},15,TimeUnit.SECONDS);
+                log.accept(d.gsmId==null?"SIP outgoing INVITE sent to foreground iPhone":"Cellular ringing mirrored to registered iPhone");timer.schedule(()->{synchronized(SipLab.this){if(call==d&&"calling".equals(d.state)){hangup();}}},35,TimeUnit.SECONDS);}catch(Exception e){finish();}}}
             public void failed(){synchronized(SipLab.this){if(call==d)finish();}}
         });return true;}catch(Throwable e){finish();return false;}
     }
@@ -217,6 +221,7 @@ final class SipLab {
         if(!raw.matches("(?s).*\\r\\n(?i:CSeq):\\s*[0-9]+ INVITE\\r\\n.*"))return;
         Request r=new Request("INVITE sip:1000@"+host+" SIP/2.0"+raw.substring(end));
         if(!d.id.equals(r.one("call-id")))return;
+        d.sipProgress=true;
         if(code<200){log.accept("SIP outgoing response: "+code);return;}
         log.accept("SIP outgoing final response: "+code);
         d.remote=r.one("to");

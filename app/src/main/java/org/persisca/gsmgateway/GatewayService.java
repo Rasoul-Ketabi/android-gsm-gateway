@@ -15,7 +15,7 @@ public final class GatewayService extends Service {
     static final String START="org.persisca.gsmgateway.START",STOP="org.persisca.gsmgateway.STOP",BOOT="org.persisca.gsmgateway.BOOT";
     private static final String CHANNEL="gateway-running";
     static volatile GatewayService current;
-    static volatile String status="Stopped",address="",endpoint="";
+    static volatile String status="Stopped",address="",endpoint="",lpcHealth="LPC stopped";
     static volatile boolean running,stopping,registered,smsConnected,lpcConnected,cpuLocked,wifiLocked,firewallActive;
     static volatile String securityStatus="LAN policy ready; system firewall not verified";
     private WifiManager.WifiLock wifiLock;private RootLanFirewall firewall;private LanPolicy boundPolicy;private long firewallCheck;
@@ -109,7 +109,7 @@ public final class GatewayService extends Service {
             catch(Exception e){firewallActive=false;securityStatus="Root firewall verification failed; listeners stopped";releaseListeners();try{firewall.apply(null);}catch(Exception ignored){}log("LAN security: root firewall unavailable");state("Root firewall unavailable");return;}
         }
         if(Objects.equals(policy,boundPolicy)&&Objects.equals(a,bound)&&Objects.equals(wifiNetwork,boundWifi)&&hotspot==boundHotspot&&pal!=null&&!pal.listenerFailed()){
-            registered=pal.hasMainRegistration();smsConnected=pal.smsConnected();lpcConnected=pal.lpcConnected();
+            registered=pal.hasMainRegistration();smsConnected=pal.smsConnected();lpcConnected=pal.lpcConnected();lpcHealth=lpc==null?"LPC unavailable":lpc.healthSummary();
             if(!reachabilityReported&&android.os.SystemClock.elapsedRealtime()-boundAt>=20000){
                 reachabilityReported=true;
                 log("LAN reachability snapshot: PAL reached="+pal.palReached()+" SIP registered="+registered+" LPC connected="+lpcConnected+" UC ready="+smsConnected);
@@ -171,7 +171,7 @@ public final class GatewayService extends Service {
     private static javax.jmdns.ServiceInfo ServiceInfoCreate(String label,int port){return javax.jmdns.ServiceInfo.create("_gsmgateway._tcp.local.",label,port,"GSM Gateway");}
     private void releaseListeners(){
         try{mainSync(()->cellular.disable());}catch(Exception ignored){}
-        PalProbe old=pal;LpcServer lp=lpc;pal=null;lpc=null;bound=null;boundPolicy=null;boundWifi=null;boundHotspot=false;address="";registered=false;smsConnected=false;lpcConnected=false;
+        PalProbe old=pal;LpcServer lp=lpc;pal=null;lpc=null;bound=null;boundPolicy=null;boundWifi=null;boundHotspot=false;address="";registered=false;smsConnected=false;lpcConnected=false;lpcHealth="LPC stopped";
         if(old!=null){try{old.shutdownMedia();}catch(Exception ignored){}try{old.stop(1000);}catch(Exception ignored){}}
         if(lp!=null)lp.close();
         if(avatars!=null){avatars.close();avatars=null;}
